@@ -30,8 +30,10 @@ mount --make-rprivate /
 sandbox_root="$(mktemp -d "${TMPDIR:-/tmp}/shopgate-generated-sandbox.XXXXXX")"
 cleanup() {
   cd /
-  umount -R "$sandbox_root" 2>/dev/null || true
-  rm -rf "$sandbox_root"
+  # Detach the private mount tree even if a Next.js child still holds a file.
+  # Remove only the empty mountpoint, never descend into a mounted workspace.
+  umount -l "$sandbox_root" 2>/dev/null || true
+  rmdir -- "$sandbox_root"
 }
 trap cleanup EXIT INT TERM
 

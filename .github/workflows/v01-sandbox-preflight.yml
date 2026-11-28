@@ -10,17 +10,17 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     env:
-      PRODUCT_SHA: bcaa9752d4c85210682a4a310f30de2494fca79f
+      PRODUCT_SHA: 48e2257836a91fbb00d87e2901cb3ae9fea24d23
       SHOPGATE_GENERATED_SANDBOX: '1'
       NEXT_TELEMETRY_DISABLED: '1'
       SHOPGATE_EVAL_TRIGGER: release
       SHOPGATE_EVAL_MODE: e2e
-      PI_AGENT_BUILD_REVISION: bcaa9752d4c85210682a4a310f30de2494fca79f
+      PI_AGENT_BUILD_REVISION: 48e2257836a91fbb00d87e2901cb3ae9fea24d23
       PROJECTS_DIR: ./tmp/release-evidence-projects
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: bcaa9752d4c85210682a4a310f30de2494fca79f
+          ref: 48e2257836a91fbb00d87e2901cb3ae9fea24d23
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
@@ -90,6 +90,25 @@ jobs:
           assert src.count(invoke)==1
           Path('tmp/r7/test-r08.sh').write_text(src.replace(invoke,invoke+'\n    env -u DEEPSEEK_API_KEY node tmp/r7/open-report.cjs'))
           PY
+          python3 -u - <<'PYOBS' &
+          # Read only the test dashboard's structured validation observations.
+          from pathlib import Path
+          import json,time
+          report=Path('tmp/release-evidence-projects/project-e2e-sandbox-117-r08/.data-agent/validation.json')
+          last=None
+          while True:
+              try:
+                  data=json.loads(report.read_text())
+                  state=[(c['id'],c['status'],str(c.get('details') or c.get('summary') or '')[-380:] if c['status']=='failed' else '') for c in data['checks']]
+                  if state!=last:
+                      print('R08 validation snapshot',data.get('passed'),json.dumps(state,ensure_ascii=False),flush=True)
+                      last=state
+              except (FileNotFoundError,json.JSONDecodeError):
+                  pass
+              time.sleep(.25)
+          PYOBS
+          observer=$!
+          trap 'kill "$observer" 2>/dev/null || true' EXIT
           bash tmp/r7/test-r08.sh --check-handoff
       - name: Record the outcome and enforce both checks
         if: always()

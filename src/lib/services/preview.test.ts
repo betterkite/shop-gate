@@ -151,7 +151,7 @@ describe('PreviewManager start concurrency', () => {
     fsMocks.access.mockResolvedValue(undefined);
     fsMocks.chmod.mockResolvedValue(undefined);
     fsMocks.mkdir.mockImplementation(async (targetPath: unknown, options?: unknown) => {
-      if (String(targetPath).startsWith('/tmp/shopgate-preview/')) {
+      if (String(targetPath).startsWith('/tmp/qp-preview/')) {
         mkdirSync(String(targetPath), options as Parameters<typeof mkdirSync>[1]);
       }
     });
@@ -165,7 +165,7 @@ describe('PreviewManager start concurrency', () => {
     fsMocks.readlink.mockRejectedValue(missingFile());
     fsMocks.rename.mockResolvedValue(undefined);
     fsMocks.rm.mockImplementation(async (targetPath: unknown, options?: unknown) => {
-      if (String(targetPath).startsWith('/tmp/shopgate-preview/')) {
+      if (String(targetPath).startsWith('/tmp/qp-preview/')) {
         rmSync(String(targetPath), options as Parameters<typeof rmSync>[1]);
       }
     });
@@ -208,10 +208,10 @@ describe('PreviewManager start concurrency', () => {
     const previewEnv = mocks.spawn.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv;
     if (process.platform === 'linux') {
       expect(previewEnv.SHOPGATE_SANDBOX_PREVIEW_SOCKET).toMatch(
-        /^\/tmp\/shopgate-preview\/[a-f0-9]{20}\/p\.sock$/,
+        /^\/tmp\/qp-preview\/[a-f0-9]{20}\/p\.sock$/,
       );
       expect(previewEnv.SHOPGATE_SANDBOX_COMMERCE_SOCKET).toMatch(
-        /^\/tmp\/shopgate-preview\/[a-f0-9]{20}\/c\.sock$/,
+        /^\/tmp\/qp-preview\/[a-f0-9]{20}\/c\.sock$/,
       );
     } else {
       expect(previewEnv.SHOPGATE_SANDBOX_PREVIEW_SOCKET).toBeUndefined();

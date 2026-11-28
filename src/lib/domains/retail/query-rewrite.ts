@@ -761,6 +761,24 @@ const WHOLE_CATALOG_RANKING_PATTERN =
 const VAGUE_DISCOVERY_PATTERN =
   /(?:有哪些|有什么).{0,12}(?:商品|类目).{0,12}(?:值得关注|推荐|重点)/;
 
+// A summary or ranked distribution has a natural dataset-wide population.
+// A reference to a particular object must still be resolved before querying.
+const UNRESOLVED_OBJECT_PATTERN =
+  /(?:这|那|该|上述|前述|刚才)(?:一?[个家款些组批类])?(?:商品|类目|品类|店铺|门店|品牌|货号|单品|SKU)|(?:这|那)(?:家店|个店)|[\p{Script=Han}\w]+(?:旗舰店|专营店|专卖店)/iu;
+
+function describesCatalogAggregate(query: string, focus: RetailQueryFocusId): boolean {
+  switch (focus) {
+    case 'daily_brief':
+      return /^(?:请|帮我|查看|生成|给出|提供|看看|分析|一下|窗口末日|今天|昨日|昨天|当日|当天|今日|的|\s)*(?:经营(?:日报|摘要)|日报)/.test(query);
+    case 'catalog':
+      return /(?:类目|品类)(?:集中度|结构)|(?:前\s*[0-9一二三四五六七八九十百]+\s*个?(?:类目|品类))/.test(query);
+    case 'price_inventory':
+      return /(?:库销比|库存风险|库存可售天数)(?:的)?(?:排行|排名)/.test(query);
+    default:
+      return false;
+  }
+}
+
 function shouldInferBroadUniverse(params: {
   query: string;
   targetCandidates: string[];
@@ -770,21 +788,15 @@ function shouldInferBroadUniverse(params: {
     return false;
   }
 
-  // The four retail capabilities are executable over the platform-wide data
-  // window when the user explicitly names that scope. DeepSeek occasionally
-  // omits broadUniverse for phrases such as “窗口内各价格带”; recover only
-  // this bounded, literal scope instead of falling back to keyword guessing.
-  return (
-    params.focusId === 'funnel' ||
-    params.focusId === 'catalog' ||
-    params.focusId === 'price_inventory' ||
-    params.focusId === 'daily_brief'
-  ) && (
-    WHOLE_CATALOG_SCOPE_PATTERN.test(params.query) ||
-    // A metric-ranked Top-N request defines its own comparison universe:
-    // rank the full available product pool, then return the requested rows.
-    // Keep this allowlist narrow so vague recommendations still clarify.
-    WHOLE_CATALOG_RANKING_PATTERN.test(params.query)
+  if (UNRESOLVED_OBJECT_PATTERN.test(params.query) || /只看|仅看|仅限|限定为|仅统计/.test(params.query)) return false;
+  const rankedProducts = WHOLE_CATALOG_RANKING_PATTERN.test(params.query);
+  const explicitScope = WHOLE_CATALOG_SCOPE_PATTERN.test(params.query);
+  if (!rankedProducts && !explicitScope && /它们|它的|两者|二者/.test(params.query)) return false;
+
+  return ['funnel', 'catalog', 'price_inventory', 'daily_brief'].includes(params.focusId) && (
+    explicitScope ||
+    rankedProducts ||
+    describesCatalogAggregate(params.query, params.focusId)
   );
 }
 

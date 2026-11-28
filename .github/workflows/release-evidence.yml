@@ -20,7 +20,8 @@ concurrency:
 jobs:
   evidence:
     name: Current-build PiAgent release evidence
-    runs-on: ubuntu-latest
+    # Generated dashboards need unprivileged user namespaces during build and preview.
+    runs-on: ubuntu-22.04
     environment: ${{ github.ref_type == 'tag' && format('release-{0}', github.ref_name) || 'release' }}
     timeout-minutes: 240
     env:

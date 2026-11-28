@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import releaseQuestions from '../../../../config/evals/task-e2e-retail-v1.json';
 
 import {
   normalizeRetailQuery,
@@ -211,6 +212,49 @@ describe('retail query rewrite LLM path', () => {
     expect(result.status).toBe('ready');
     expect(result.targetCandidates).toEqual([]);
     expect(result.broadUniverse).toBe(true);
+  });
+
+  it.each(releaseQuestions.cases)('routes release question $id with the dataset as its population', async (item) => {
+    const focusByCapability = {
+      daily_brief: 'daily_brief',
+      catalog_structure: 'catalog',
+      price_inventory: 'price_inventory',
+      traffic_funnel: 'funnel',
+    } as const;
+    const focus = focusByCapability[item.capabilityId as keyof typeof focusByCapability];
+    const result = await rewriteRetailQuery(item.question, {
+      semanticRewriter: async () => ({
+        ok: true,
+        data: { ...baseSemantics, analysisFocusId: focus },
+        provider: 'test',
+        model: 'test-model',
+      }),
+    });
+    expect(result.status).toBe('ready');
+    expect(result.broadUniverse).toBe(true);
+  });
+
+  it.each([
+    ['窗口末日经营日报，比较成交金额与昨日的变化', 'daily_brief', 'ready'],
+    ['成交额排前十个类目各占多少？', 'catalog', 'ready'],
+    ['查看类目集中度和动销明细', 'catalog', 'ready'],
+    ['库存风险排行和库存可售天数如何？', 'price_inventory', 'ready'],
+    ['查看这个商品的经营日报', 'daily_brief', 'needs_clarification'],
+    ['比较这家店与那家店的类目集中度', 'catalog', 'needs_clarification'],
+    ['查看美妆类目的经营日报', 'daily_brief', 'needs_clarification'],
+    ['生成经营日报，仅看女装', 'daily_brief', 'needs_clarification'],
+    ['查看星河旗舰店的经营日报', 'daily_brief', 'needs_clarification'],
+  ] as const)('resolves the analysis population for %s', async (question, focus, expected) => {
+    const result = await rewriteRetailQuery(question, {
+      semanticRewriter: async () => ({
+        ok: true,
+        data: { ...baseSemantics, analysisFocusId: focus },
+        provider: 'test',
+        model: 'test-model',
+      }),
+    });
+    expect(result.status).toBe(expected);
+    expect(result.broadUniverse).toBe(expected === 'ready');
   });
 
   it('does not turn vague product discovery into a whole-catalog run', async () => {

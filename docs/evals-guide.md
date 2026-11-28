@@ -174,6 +174,9 @@ npm run check:task-e2e -- --dataset=task-e2e-retail-v1 --limit=1 --campaign=reta
 
 `check:retail-e2e` 默认只校验公开零售数据集结构；加上 `--require-evidence` 后才校验最近一次运行证据（evidence ready > 0）。`check:task-e2e` 运行 `scripts/checks/check-task-e2e-campaign.ts`，按 `config/evals/task-e2e-retail-v1.json` 的 30 个零售 case 走完整生成链路，并以 `--campaign` 记录运行批次。
 
+在发布流程准备的空白隔离库、缓存和 commerce-data 服务上，可运行 `bash scripts/checks/hosted-release-benchmark.sh --check-handoff`。该检查使用已构建的生产网页、浏览器登录和独立后台，依次提交 R01–R30。它用固定语义回复模拟模型漏报全库范围的情况，逐题校验网页返回的任务编号、后台领取记录和首次候选产物回执。每题的回执写入 `tmp/handoff-<批次>-receipts.json`。正式标签验收另行运行真实模型、最终预览和两轮发布检查。
+
+
 历史命令 `benchmark:quant:*` 已从 package scripts 移除；当前使用 `benchmark:commerce:*`，其 contract/e2e/hidden/shadow 变体统一面向零售 task-E2E 数据集。
 
 确定性契约模式、Query Rewrite 的 schema v4 字面证据校验、实体 Resolver、run plan 和数据预取链路在零售生成链路中保持一致，真实模型的语义理解、工具调用和失败关闭由零售 task-E2E 与集成体验集验真。

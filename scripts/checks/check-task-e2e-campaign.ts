@@ -400,16 +400,16 @@ async function validateReadyCase(
   return { checks: artifacts.checks, failures, previewHttpStatus };
 }
 
-async function createOrResumeCase(input: {
+interface DispatchInput {
   item: TaskCase;
   campaign: string;
   request: APIRequestContext;
-  timeoutMs: number;
-  pollMs: number;
   retryFailedAttempt: number | null;
   knownProjects: Set<string>;
-  onAccepted: (result: CaseResult) => Promise<void>;
-}): Promise<CaseResult> {
+  onAccepted?: (result: CaseResult) => Promise<void>;
+}
+
+async function dispatchCase(input: DispatchInput) {
   const { item, campaign, request } = input;
   const projectId = taskProjectId(campaign, item.id);
   const baseRequestId = taskRequestId(campaign, item.id);
@@ -473,7 +473,7 @@ async function createOrResumeCase(input: {
       `Act ${projectId} returned HTTP ${accepted.status}: ${JSON.stringify(accepted.body)}`);
     missionId = stringValue(acceptedBody.missionId);
     generationId = stringValue(acceptedBody.generationId);
-    await input.onAccepted({
+    await input.onAccepted?.({
       id: item.id,
       projectId,
       requestId,
@@ -496,6 +496,14 @@ async function createOrResumeCase(input: {
     snapshot = await generationStatus(request, projectId);
   }
 
+  return { item, projectId, requestId, startedAt, started, created, missionId, generationId, snapshot };
+}
+
+async function createOrResumeCase(input: DispatchInput & { timeoutMs: number; pollMs: number }): Promise<CaseResult> {
+  const dispatch = await dispatchCase(input);
+  const { item, projectId, requestId, startedAt, started, created, missionId, generationId } = dispatch;
+  const { request } = input;
+  let { snapshot } = dispatch;
   const deadline = Date.now() + input.timeoutMs;
   while (!snapshot.terminal && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, input.pollMs));
@@ -588,6 +596,30 @@ async function cleanupCampaignProjects(
 async function main(): Promise<void> {
   const dataset = await readDataset();
   const campaign = campaignId();
+  if (flag('verify-worker-handoff')) {
+    assert(dataset.visibility === 'public' && dataset.sourceKind === 'repository' &&
+      baseUrl === 'http://127.0.0.1:3000' && process.env.SHOPGATE_HANDOFF_REPLAY === '1',
+    'Handoff replay requires the isolated release launcher and the public dataset.');
+    const { checkWorkerHandoff } = await import('./check-worker-handoff');
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const context = await browser.newContext();
+      await authenticate(context);
+      const knownProjects = new Set<string>();
+      await checkWorkerHandoff(dataset.cases, campaign, async (item) => {
+        const result = await dispatchCase({
+          item, campaign, request: context.request, knownProjects,
+          retryFailedAttempt: null,
+        });
+        assert(result.created && result.missionId && result.generationId,
+          `Case ${item.id} did not start a new mission and generation.`);
+        return { ...result, missionId: result.missionId, generationId: result.generationId };
+      });
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
   const limit = integerOption('limit', dataset.cases.length, 1, dataset.cases.length);
   const concurrency = integerOption('concurrency', 2, 1, 4);
   const timeoutMs = integerOption('timeout-ms',

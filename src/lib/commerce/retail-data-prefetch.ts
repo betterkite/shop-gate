@@ -17,6 +17,7 @@ import {
   ensureRetailWorkspace,
   type RetailRunPlan,
 } from '@/lib/domains/retail/workspace';
+import { resolveRetailAnalysisWindow } from './retail-analysis-window';
 import { buildRetailBiOverview } from '@/lib/domains/retail/bi-dataset';
 import { RETAIL_RUN_PLAN_RELATIVE_PATH } from '@/lib/domains/retail/workspace-artifacts';
 import { writeWorkspaceJsonAtomic } from '@/lib/data-agent';
@@ -186,6 +187,7 @@ function planDatasetKeys(plan: RetailRunPlan): Set<string> {
 
 async function fetchExpandedAnalyticsDatasets(params: {
   datasetId: string;
+  window: NonNullable<RetailRunPlan['window']>;
   rawDir: string;
   rawFiles: string[];
   warnings: string[];
@@ -203,8 +205,14 @@ async function fetchExpandedAnalyticsDatasets(params: {
   ] as const;
   const datasets: Record<string, JsonRecord> = {};
   for (const [key, endpoint] of endpoints) {
+    const query = { dataset_id: params.datasetId, limit: '20', ...params.window };
+    const sourceUrl = `${endpoint}?${new URLSearchParams(query)}`;
     try {
-      const payload = await fetchCommerceJson(endpoint, { dataset_id: params.datasetId, limit: '20' });
+      const payload = await fetchCommerceJson(endpoint, query);
+      const received = asRecord(payload.analysis_window);
+      if (received?.start !== params.window.start || received?.end !== params.window.end) {
+        throw new Error('数据服务返回的日期与本次分析范围不一致。');
+      }
       datasets[key] = payload;
       const filePath = path.join(params.rawDir, `${key}.json`);
       await writeJson(filePath, payload);
@@ -212,7 +220,7 @@ async function fetchExpandedAnalyticsDatasets(params: {
       params.sources.push({
         source: endpoint,
         dataset: key,
-        endpoint: `${endpoint}?dataset_id=${params.datasetId}`,
+        endpoint: sourceUrl,
         status: 'success',
         fetched_at: new Date().toISOString(),
       });
@@ -221,7 +229,7 @@ async function fetchExpandedAnalyticsDatasets(params: {
       params.sources.push({
         source: endpoint,
         dataset: key,
-        endpoint: `${endpoint}?dataset_id=${params.datasetId}`,
+        endpoint: sourceUrl,
         status: 'failed',
         fetched_at: new Date().toISOString(),
       });
@@ -606,10 +614,23 @@ export async function prefetchRetailDataForRunPlan(params: {
 
   const firstEvent = typeof meta.first_event_ts === 'string' ? meta.first_event_ts : null;
   const lastEvent = typeof meta.last_event_ts === 'string' ? meta.last_event_ts : null;
-  const window = {
+  let window = {
     start: isoDay(firstEvent ?? new Date().toISOString()),
     end: isoDay(lastEvent ?? new Date().toISOString()),
   };
+  if (params.plan.visualization?.templateId === 'analytics-bi') {
+    try {
+      if (!firstEvent || !lastEvent) throw new Error('当前数据集缺少可用的经营日期。');
+      window = resolveRetailAnalysisWindow(params.plan, window);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '无法确定分析日期。';
+      await appendRetailWorkspaceEvent(params.projectPath, {
+        event_type: 'data_prefetch_failed', stage: 'data_collection', status: 'error',
+        run_id: runId, summary: message,
+      });
+      return { skipped: true, summary: message };
+    }
+  }
   const categoryIds = [...params.plan.plannedEntities.categoryIds];
   const itemIds = [...params.plan.plannedEntities.itemIds];
 
@@ -701,6 +722,7 @@ export async function prefetchRetailDataForRunPlan(params: {
     if (params.plan.visualization?.templateId === 'analytics-bi') {
       Object.assign(datasets, await fetchExpandedAnalyticsDatasets({
         datasetId: params.plan.datasetId ?? DEFAULT_ANALYTICS_DATASET_ID,
+        window,
         rawDir,
         rawFiles,
         warnings,

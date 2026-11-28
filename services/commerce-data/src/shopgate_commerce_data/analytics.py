@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from math import ceil, erfc, sqrt
 from typing import Any
@@ -178,6 +179,32 @@ def _order_scope(
     )
 
 
+@dataclass(frozen=True)
+class AnalysisWindow:
+    start: date
+    end: date
+
+    def as_dict(self) -> dict[str, str]:
+        return {"start": self.start.isoformat(), "end": self.end.isoformat()}
+
+
+def _date_filter(
+    window: AnalysisWindow | None, column: str, *, timestamp: bool = False, as_of: bool = False
+) -> tuple[str, tuple[date, ...]]:
+    """Apply inclusive business dates. Column names are literals supplied by the queries."""
+    if window is None:
+        return "", ()
+    if timestamp:
+        before = f" AND {column} < ((%s::date + 1)::timestamp AT TIME ZONE 'UTC')"
+        after = f" AND {column} >= (%s::date::timestamp AT TIME ZONE 'UTC')"
+    else:
+        before = f" AND {column} <= %s"
+        after = f" AND {column} >= %s"
+    if as_of:
+        return before, (window.end,)
+    return after + before, (window.start, window.end)
+
+
 async def _contract(dataset_id: str) -> dict[str, Any]:
     rows = await fetch_all(
         """
@@ -231,7 +258,22 @@ async def analytics_dataset_meta(dataset_id: str) -> dict[str, Any]:
     }
 
 
-def _response(dataset_id: str, contract: dict[str, Any], **payload: Any) -> dict[str, Any]:
+def _response(
+    dataset_id: str, contract: dict[str, Any], *, period: AnalysisWindow | None = None,
+    **payload: Any,
+) -> dict[str, Any]:
+    if period is not None:
+        payload["analysis_window"] = period.as_dict()
+        first = date.fromisoformat(str(contract["window_start"]))
+        last = date.fromisoformat(str(contract["window_end"]))
+        if period.end < first or period.start > last:
+            payload = {
+                "analysis_window": period.as_dict(),
+                "status": "no_data",
+                "explanation": "所选日期与数据集覆盖日期没有交集。",
+            }
+        elif period.start < first or period.end > last:
+            payload["coverage_note"] = f"数据集仅覆盖 {first} 至 {last}。"
     return {
         "dataset_id": dataset_id,
         "contract": contract,
@@ -304,9 +346,12 @@ async def analytics_overview(
     dataset_id: str,
     dimension: str | None = None,
     value: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     scope_clause, scope_params, scope = _order_scope(dimension, value)
     contract = await _contract(dataset_id)
+    period_clause, period_params = _date_filter(window, "o.ordered_at", timestamp=True)
     rows = await fetch_all(
         """
         SELECT COUNT(DISTINCT o.order_id) AS orders,
@@ -321,10 +366,11 @@ async def analytics_overview(
           ON i.dataset_id = o.dataset_id AND i.item_id = o.item_id
         WHERE o.dataset_id = %s
         """
+        + period_clause
         + scope_clause
         + """
         """,
-        (dataset_id, *scope_params),
+        (dataset_id, *period_params, *scope_params),
     )
 
     quality = await fetch_all(
@@ -346,8 +392,10 @@ async def analytics_overview(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         metrics=metrics,
+        **({"quality_scope": "整套数据最近一次质量检查"} if window else {}),
         quality=quality[0] if quality else {"severity": "unknown", "issue_count": None},
     )
 
@@ -677,24 +725,28 @@ async def retention_metrics(
     dataset_id: str,
     dimension: str | None = None,
     value: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     """按用户首次购买周计算后续购买留存，不把浏览事件误当成留存。"""
 
     scope_clause, scope_params, scope = _order_scope(dimension, value)
     contract = await _contract(dataset_id)
+    period_clause, period_params = _date_filter(window, "o.ordered_at", timestamp=True, as_of=True)
     rows = await fetch_all(
         """
-        SELECT o.user_id, o.ordered_at::date AS activity_date
+        SELECT o.user_id, (o.ordered_at AT TIME ZONE 'UTC')::date AS activity_date
         FROM commerce.dataset_orders o
         JOIN commerce.dataset_item_economics i
           ON i.dataset_id = o.dataset_id AND i.item_id = o.item_id
         WHERE o.dataset_id = %s
         """
+        + period_clause
         + scope_clause
         + """
         ORDER BY o.user_id, activity_date
         """,
-        (dataset_id, *scope_params),
+        (dataset_id, *period_params, *scope_params),
     )
     activity_by_user: dict[Any, set[date]] = {}
     for row in rows:
@@ -707,11 +759,15 @@ async def retention_metrics(
 
     window_start = date.fromisoformat(str(contract["window_start"]))
     window_end = date.fromisoformat(str(contract["window_end"]))
+    if window:
+        window_start, window_end = window.start, window.end
     max_period = min(((window_end - window_start).days // 7) + 1, 12)
     cohorts: dict[date, set[Any]] = {}
     period_users: dict[date, dict[int, set[Any]]] = {}
     for user_id, activity_dates in activity_by_user.items():
         first_order = min(activity_dates)
+        if window and first_order < window.start:
+            continue
         cohort = _cohort_week(first_order)
         cohorts.setdefault(cohort, set()).add(user_id)
         for activity_date in activity_dates:
@@ -749,14 +805,15 @@ async def retention_metrics(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         metric_definition={
-            "cohort": "按用户首次购买所在周分组",
+            "cohort": "按用户首次购买所在周分组，只纳入分析期内首次购买的用户",
             "retention": "后续周仍发生购买的用户数 ÷ 首购周用户数",
             "eligible_7d": "首购周距窗口结束至少 7 天的用户，才纳入 7 日留存率",
         },
         summary={
-            "buyer_count": len(activity_by_user),
+            "buyer_count": sum(len(members) for members in cohorts.values()),
             "cohort_count": len(cohort_rows),
             "eligible_7d_cohorts": eligible_cohorts,
             "eligible_7d_users": eligible_users,
@@ -773,8 +830,12 @@ async def channel_campaign_metrics(
     dataset_id: str,
     dimension: str | None = None,
     value: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     contract = await _contract(dataset_id)
+    order_date_clause, order_date_params = _date_filter(window, "o.ordered_at", timestamp=True)
+    session_date_clause, session_date_params = _date_filter(window, "s.started_at", timestamp=True)
     scope_clause, scope_params, scope = _order_scope(dimension, value)
     item_scoped = dimension in ITEM_SCOPE_DIMENSIONS
     session_select = (
@@ -799,17 +860,21 @@ async def channel_campaign_metrics(
           ON ca.dataset_id = s.dataset_id AND ca.campaign_id = s.campaign_id
         LEFT JOIN commerce.dataset_orders o
           ON o.dataset_id = s.dataset_id AND o.session_id = s.session_id
+        """
+        + order_date_clause
+        + """
         LEFT JOIN commerce.dataset_item_economics i
           ON i.dataset_id = o.dataset_id AND i.item_id = o.item_id
         WHERE s.dataset_id = %s
         """
+        + session_date_clause
         + scope_clause
         + """
         GROUP BY s.channel_id, ch.name, ch.channel_type, s.campaign_id,
                  ca.name, ca.campaign_type
         ORDER BY net_sales DESC, sessions DESC
         """,
-        (dataset_id, *scope_params),
+        (*order_date_params, dataset_id, *session_date_params, *scope_params),
     )
     metrics = []
     for row in rows:
@@ -828,6 +893,7 @@ async def channel_campaign_metrics(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         metric_definition={
             "order_conversion": (
@@ -850,8 +916,11 @@ async def profit_metrics(
     dataset_id: str,
     dimension: str | None = None,
     value: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     contract = await _contract(dataset_id)
+    period_clause, period_params = _date_filter(window, "o.ordered_at", timestamp=True)
     scope_clause, scope_params, scope = _order_scope(dimension, value)
     rows = await fetch_all(
         """
@@ -869,12 +938,13 @@ async def profit_metrics(
           ON ch.dataset_id = o.dataset_id AND ch.channel_id = o.channel_id
         WHERE o.dataset_id = %s
         """
+        + period_clause
         + scope_clause
         + """
         GROUP BY o.channel_id, ch.name
         ORDER BY gross_profit DESC
         """,
-        (dataset_id, *scope_params),
+        (dataset_id, *period_params, *scope_params),
     )
     metrics = []
     total = {"orders": 0, "gross_sales": 0.0, "refunds": 0.0, "cost": 0.0, "gross_profit": 0.0}
@@ -905,6 +975,7 @@ async def profit_metrics(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         metric_definition={
             "gross_profit": "净销售额 - 合成商品成本",
@@ -925,10 +996,13 @@ async def inventory_analytics(
     dimension: str | None = None,
     value: str | None = None,
     health: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     if health is not None and health not in INVENTORY_HEALTH_LABELS:
         raise ValueError(f"库存判断必须是：{'、'.join(INVENTORY_HEALTH_LABELS)}")
     contract = await _contract(dataset_id)
+    period_clause, period_params = _date_filter(window, "s.snapshot_date")
     scope_clause, scope_params, scope = _order_scope(
         dimension,
         value,
@@ -945,6 +1019,7 @@ async def inventory_analytics(
             ON i.dataset_id = s.dataset_id AND i.item_id = s.item_id
           WHERE s.dataset_id = %s
           """
+        + period_clause
         + scope_clause
         + """
           ORDER BY s.item_id, s.snapshot_date DESC
@@ -956,6 +1031,7 @@ async def inventory_analytics(
             ON i.dataset_id = s.dataset_id AND i.item_id = s.item_id
           WHERE s.dataset_id = %s
           """
+        + period_clause
         + scope_clause
         + """
           GROUP BY s.item_id
@@ -966,7 +1042,7 @@ async def inventory_analytics(
         JOIN velocity v ON v.item_id = l.item_id
         ORDER BY l.closing_stock DESC, l.item_id
         """,
-        (dataset_id, *scope_params, dataset_id, *scope_params),
+        (dataset_id, *period_params, *scope_params, dataset_id, *period_params, *scope_params),
     )
     all_items: list[dict[str, Any]] = []
     risk_counts: dict[str, int] = {label: 0 for label in INVENTORY_HEALTH_LABELS}
@@ -998,6 +1074,7 @@ async def inventory_analytics(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         metric_definition={
             "days_cover": "结存库存 ÷ 平均日销量；无销量商品用 0.01 防止除零",
@@ -1023,6 +1100,8 @@ async def replenishment_forecast(
     lead_time_days: int = 7,
     target_days: int = 30,
     priority: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     """按库存、日均销量和显式假设给出补货参考，不生成采购指令。"""
 
@@ -1039,7 +1118,10 @@ async def replenishment_forecast(
         page=1,
         dimension=dimension,
         value=value,
+        window=window,
     )
+    if inventory.get("status") == "no_data":
+        return inventory
     all_items = inventory.get("items", [])
     priority_rank = {
         "优先评估补货": 0,
@@ -1148,10 +1230,13 @@ async def lifecycle_metrics(
     stage: str | None = None,
     dimension: str | None = None,
     value: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     """按订单首次/最近活跃时间给出商品经营阶段，不冒充真实上下架生命周期。"""
 
     contract = await _contract(dataset_id)
+    order_date_clause, order_date_params = _date_filter(window, "o.ordered_at", timestamp=True)
     window_start = date.fromisoformat(str(contract["window_start"]))
     window_end = date.fromisoformat(str(contract["window_end"]))
     scope_clause, scope_params, scope = _order_scope(
@@ -1160,19 +1245,24 @@ async def lifecycle_metrics(
         supported=ITEM_SCOPE_DIMENSIONS,
         item_alias="i",
     )
+    if window:
+        window_start, window_end = window.start, window.end
     if stage is not None and stage not in LIFECYCLE_STAGES:
         raise ValueError(f"商品阶段必须是：{'、'.join(LIFECYCLE_STAGES)}")
     rows = await fetch_all(
         """
         SELECT i.item_id, i.category_id,
-               MIN(o.ordered_at)::date AS first_order_date,
-               MAX(o.ordered_at)::date AS last_order_date,
+               MIN(o.ordered_at AT TIME ZONE 'UTC')::date AS first_order_date,
+               MAX(o.ordered_at AT TIME ZONE 'UTC')::date AS last_order_date,
                COUNT(DISTINCT o.order_id) AS orders,
                SUM(o.quantity) AS units,
                SUM(o.quantity * o.selling_price - o.refund_amount) AS net_sales
         FROM commerce.dataset_item_economics i
         LEFT JOIN commerce.dataset_orders o
           ON o.dataset_id = i.dataset_id AND o.item_id = i.item_id
+        """
+        + order_date_clause
+        + """
         WHERE i.dataset_id = %s
         """
         + scope_clause
@@ -1180,7 +1270,7 @@ async def lifecycle_metrics(
         GROUP BY i.item_id, i.category_id
         ORDER BY net_sales DESC NULLS LAST, i.item_id
         """,
-        (dataset_id, *scope_params),
+        (*order_date_params, dataset_id, *scope_params),
     )
     stage_counts: dict[str, int] = {label: 0 for label in LIFECYCLE_STAGES}
     classified_items: list[dict[str, Any]] = []
@@ -1216,6 +1306,7 @@ async def lifecycle_metrics(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         metric_definition={
             "stage": "根据窗口内首次购买、最近购买和活跃天数推断的经营阶段",
@@ -1242,6 +1333,8 @@ async def price_band_comparison(
     stratify_by: str | None = None,
     balance_by: str | None = None,
     adjust_by: str | None = None,
+    *,
+    window: AnalysisWindow | None = None,
 ) -> dict[str, Any]:
     """提供价格带对比，并在有多价格观察时计算可解释的需求弹性。"""
 
@@ -1272,6 +1365,12 @@ async def price_band_comparison(
         price_band_params = (1000,)
 
     contract = await _contract(dataset_id)
+    order_date_clause, order_date_params = _date_filter(window, "o.ordered_at", timestamp=True)
+    observation_clause, observation_params = _date_filter(window, "e.observation_date")
+    assignment_clause, assignment_params = _date_filter(
+        window, "assigned_at", timestamp=True, as_of=True
+    )
+    outcome_clause, outcome_params = _date_filter(window, "outcome_date")
     scope_clause, scope_params, scope = _order_scope(
         dimension,
         value,
@@ -1288,6 +1387,9 @@ async def price_band_comparison(
           FROM commerce.dataset_item_economics i
           LEFT JOIN commerce.dataset_orders o
             ON o.dataset_id = i.dataset_id AND o.item_id = i.item_id
+        """
+        + order_date_clause
+        + """
           WHERE i.dataset_id = %s
           """
         + scope_clause
@@ -1311,7 +1413,7 @@ async def price_band_comparison(
         GROUP BY 1
         ORDER BY MIN(list_price)
         """,
-        (dataset_id, *scope_params, *price_band_params),
+        (*order_date_params, dataset_id, *scope_params, *price_band_params),
     )
     bands = [
         {
@@ -1338,6 +1440,7 @@ async def price_band_comparison(
             AND o.quantity > 0
             AND o.payment_status = 'paid'
           """
+        + order_date_clause
         + scope_clause
         + price_band_clause
         + """
@@ -1365,7 +1468,7 @@ async def price_band_comparison(
         WHERE e.elasticity IS NOT NULL
         ORDER BY e.elasticity ASC, e.item_id
         """,
-        (dataset_id, *scope_params, *price_band_params, dataset_id),
+        (dataset_id, *order_date_params, *scope_params, *price_band_params, dataset_id),
     )
     all_item_elasticities = [
         {
@@ -1432,12 +1535,13 @@ async def price_band_comparison(
               AND e.exposed_users > 0
               AND e.selling_price > 0
             """
+            + observation_clause
             + scope_clause
             + price_band_clause
             + """
             ORDER BY e.experiment_id, e.item_id, e.observation_date, e.variant
             """,
-            (dataset_id, *scope_params, *price_band_params),
+            (dataset_id, *observation_params, *scope_params, *price_band_params),
         )
         grouped: dict[str, dict[str, Any]] = {}
         for row in experiment_rows:
@@ -1514,7 +1618,7 @@ async def price_band_comparison(
             )
         if "price_experiment_assignments" in row_counts:
             assignment_rows = await fetch_all(
-                """
+                f"""
                 SELECT experiment_id,
                        COUNT(*) AS assignment_rows,
                        COUNT(DISTINCT user_id) AS assigned_users,
@@ -1527,10 +1631,10 @@ async def price_band_comparison(
                        BOOL_AND(synthetic) AS all_synthetic,
                        BOOL_OR(NOT synthetic) AS has_observed
                 FROM commerce.dataset_price_experiment_assignments
-                WHERE dataset_id = %s
+                WHERE dataset_id = %s {assignment_clause}
                 GROUP BY experiment_id
                 """,
-                (dataset_id,),
+                (dataset_id, *assignment_params),
             )
             for row in assignment_rows:
                 experiment_id = str(row["experiment_id"])
@@ -1555,6 +1659,7 @@ async def price_band_comparison(
                     else 0.0
                 )
                 assignment_evidence_by_experiment[experiment_id] = {
+                    **({"assigned_as_of": window.end.isoformat()} if window else {}),
                     "status": (
                         "declared_randomized"
                         if complete and declared_randomized
@@ -1585,11 +1690,11 @@ async def price_band_comparison(
                     FROM commerce.dataset_price_experiment_assignments a
                     LEFT JOIN commerce.dataset_user_profiles p
                       ON p.dataset_id = a.dataset_id AND p.user_id = a.user_id
-                    WHERE a.dataset_id = %s
+                    WHERE a.dataset_id = %s {assignment_clause}
                     GROUP BY a.experiment_id, stratum, a.variant
                     ORDER BY a.experiment_id, stratum, a.variant
                     """,
-                    (dataset_id,),
+                    (dataset_id, *assignment_params),
                 )
                 balance_groups: dict[str, dict[str, dict[str, int]]] = {}
                 for row in balance_rows:
@@ -1675,7 +1780,7 @@ async def price_band_comparison(
         outcome_statistics_by_experiment: dict[str, dict[str, Any]] = {}
         if "price_experiment_outcomes" in row_counts:
             outcome_rows = await fetch_all(
-                """
+                f"""
                 SELECT experiment_id,
                        COUNT(*) AS outcome_rows,
                        COUNT(DISTINCT user_id) AS outcome_users,
@@ -1686,10 +1791,10 @@ async def price_band_comparison(
                        BOOL_AND(synthetic) AS all_synthetic,
                        BOOL_OR(NOT synthetic) AS has_observed
                 FROM commerce.dataset_price_experiment_outcomes
-                WHERE dataset_id = %s
+                WHERE dataset_id = %s {outcome_clause}
                 GROUP BY experiment_id
                 """,
-                (dataset_id,),
+                (dataset_id, *outcome_params),
             )
             for row in outcome_rows:
                 experiment_id = str(row["experiment_id"])
@@ -1715,17 +1820,17 @@ async def price_band_comparison(
                     "has_observed_rows": bool(row.get("has_observed", False)),
                 }
             outcome_stat_rows = await fetch_all(
-                """
+                f"""
                 SELECT experiment_id, variant,
                        COUNT(*) AS outcome_users,
                        COUNT(*) FILTER (WHERE purchased = 1) AS outcome_purchasers,
                        COALESCE(SUM(units), 0) AS outcome_units
                 FROM commerce.dataset_price_experiment_outcomes
-                WHERE dataset_id = %s
+                WHERE dataset_id = %s {outcome_clause}
                 GROUP BY experiment_id, variant
                 ORDER BY experiment_id, variant
                 """,
-                (dataset_id,),
+                (dataset_id, *outcome_params),
             )
             outcome_stat_groups: dict[str, dict[str, dict[str, int]]] = {}
             for row in outcome_stat_rows:
@@ -1807,11 +1912,11 @@ async def price_band_comparison(
                 FROM commerce.dataset_price_experiment_outcomes o
                 LEFT JOIN commerce.dataset_user_profiles p
                   ON p.dataset_id = o.dataset_id AND p.user_id = o.user_id
-                WHERE o.dataset_id = %s
+                WHERE o.dataset_id = %s {outcome_clause}
                 GROUP BY o.experiment_id, stratum, o.variant
                 ORDER BY o.experiment_id, stratum, o.variant
                 """,
-                (dataset_id,),
+                (dataset_id, *outcome_params),
             )
             stratification_status = "not_provided" if not stratified_rows else "available"
             stratified_groups: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
@@ -1918,11 +2023,11 @@ async def price_band_comparison(
                 FROM commerce.dataset_price_experiment_outcomes o
                 LEFT JOIN commerce.dataset_user_profiles p
                   ON p.dataset_id = o.dataset_id AND p.user_id = o.user_id
-                WHERE o.dataset_id = %s
+                WHERE o.dataset_id = %s {outcome_clause}
                 GROUP BY o.experiment_id, stratum, o.variant
                 ORDER BY o.experiment_id, stratum, o.variant
                 """,
-                (dataset_id,),
+                (dataset_id, *outcome_params),
             )
             standardization_status = "available" if standardized_rows else "not_provided"
             standardized_groups: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
@@ -2367,6 +2472,7 @@ async def price_band_comparison(
     return _response(
         dataset_id,
         contract,
+        period=window,
         scope=scope,
         status=status,
         elasticity_estimate=(

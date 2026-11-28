@@ -337,6 +337,7 @@ def synthetic_analytics_dataset(
     *,
     dataset_id: str = DEFAULT_ANALYTICS_DATASET_ID,
     end_day: datetime | None = None,
+    price_experiment_start: date | None = None,
 ) -> dict[str, list[dict[str, Any]] | dict[str, Any]]:
     """生成可追溯的电商经营分析演示数据集。
 
@@ -349,6 +350,10 @@ def synthetic_analytics_dataset(
         raise ValueError("users、items、days 必须为正数")
     last_day = end_day or datetime(2025, 12, 3, tzinfo=UTC)
     first_day = last_day - timedelta(days=days - 1)
+    experiment_start = price_experiment_start or first_day.date()
+    if not first_day.date() <= experiment_start <= last_day.date():
+        raise ValueError("价格实验起始日期必须在数据集范围内")
+    experiment_days = (last_day.date() - experiment_start).days + 1
     source = "synthetic_retail_scenario_v1"
     channels = [
         {"channel_id": "organic", "name": "自然搜索", "channel_type": "自然流量"},
@@ -437,15 +442,15 @@ def synthetic_analytics_dataset(
     economics_by_item = {row["item_id"]: row for row in item_economics}
     price_experiment_observations = synthetic_price_experiment_observations(
         item_economics,
-        first_day.date(),
-        days,
+        experiment_start,
+        experiment_days,
         seed,
         dataset_id,
         source,
     )
     price_experiment_assignments = synthetic_price_experiment_assignments(
         [int(profile["user_id"]) for profile in profiles],
-        first_day.date(),
+        experiment_start,
         seed,
         dataset_id,
         source,

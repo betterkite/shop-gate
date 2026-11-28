@@ -73,7 +73,13 @@ def prepare_release_fixture(connection: psycopg.Connection) -> dict:
         upsert_master_rows(connection, master)
         rebuild_daily_aggregates(connection)
         analytics = synthetic_analytics_dataset(
-            users=1000, items=1000, days=30, seed=SEED, end_day=WINDOW_END
+            users=1000,
+            items=1000,
+            days=30,
+            seed=SEED,
+            end_day=WINDOW_END,
+            # Five earlier days let the date-filter test distinguish the two scopes.
+            price_experiment_start=WINDOW_START.date() - timedelta(days=5),
         )
         replace_synthetic_analytics_dataset(connection, analytics)
         scan = scan_synthetic_analytics_dataset(connection, DEFAULT_ANALYTICS_DATASET_ID)
@@ -103,11 +109,25 @@ def prepare_release_fixture(connection: psycopg.Connection) -> dict:
         ):
             raise ValueError(f"Missing sales coverage for the release questions: {coverage}")
 
+        experiment_days = connection.execute("""
+            SELECT count(DISTINCT observation_date) AS days FROM (
+                SELECT observation_date, item_id
+                FROM commerce.dataset_price_experiment_observations
+                WHERE dataset_id = %s AND observation_date BETWEEN %s AND %s
+                  AND synthetic AND exposed_users > 0
+                GROUP BY observation_date, item_id
+                HAVING count(DISTINCT variant) = 2 AND min(selling_price) < max(selling_price)
+            ) paired
+        """, (DEFAULT_ANALYTICS_DATASET_ID, WINDOW_START.date(), WINDOW_END.date())).fetchone()
+        if experiment_days["days"] != coverage["days"]:
+            raise ValueError("Missing comparable price observations within the release window.")
+
         summary = {
             "source": "synthetic",
             "seed": SEED,
             **coverage,
             "dataset_id": DEFAULT_ANALYTICS_DATASET_ID,
+            "experiment_days_in_window": experiment_days["days"],
             "analytics": scan["metrics"],
         }
     return summary

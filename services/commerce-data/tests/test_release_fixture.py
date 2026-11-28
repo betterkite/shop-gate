@@ -57,15 +57,23 @@ def test_atomic_seed_has_rankings_inventory_prices_and_preserves_existing_data()
         assert result["days"] == 9 and result["categories"] >= 10
         assert result["analytics"]["inventory_snapshots_rows"] == 30 * 1000
         assert result["analytics"]["price_experiment_assignments_rows"] > 0
-        compared_items = conn.execute("""
-            SELECT count(*) AS n FROM (
-                SELECT item_id FROM commerce.dataset_price_experiment_observations
-                WHERE synthetic AND exposed_users > 0
-                GROUP BY item_id
-                HAVING count(DISTINCT variant) = 2 AND min(selling_price) < max(selling_price)
-            ) prices
-        """).fetchone()
-        assert compared_items["n"] > 0
+        assert result["experiment_days_in_window"] == 9
+        observations = conn.execute("""
+            SELECT observation_date, item_id, count(DISTINCT variant) AS variants,
+                   min(exposed_users) AS min_exposures, min(selling_price) AS low_price,
+                   max(selling_price) AS high_price
+            FROM commerce.dataset_price_experiment_observations WHERE synthetic
+            GROUP BY observation_date, item_id
+        """).fetchall()
+        days = {row["observation_date"] for row in observations}
+        assert min(days) == date(2017, 11, 20) and max(days) == result["last_day"]
+        assert len(days) == 14 and len(observations) == 14 * 100
+        assert all(
+            row["variants"] == 2
+            and row["min_exposures"] > 0
+            and row["high_price"] > row["low_price"]
+            for row in observations
+        )
         counts = "SELECT source, count(*) AS n FROM commerce.user_behavior_events GROUP BY source"
         original = conn.execute(counts).fetchall()
         assert (

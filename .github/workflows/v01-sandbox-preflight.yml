@@ -7,7 +7,7 @@ permissions:
 jobs:
   preview:
     name: Construct and open the merged retail dashboard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 35
     env:
       PRODUCT_SHA: 0d8f766cb5949713e323ff53610ef58b15d81eb4

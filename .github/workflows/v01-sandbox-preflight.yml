@@ -10,17 +10,17 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     env:
-      PRODUCT_SHA: 0d8f766cb5949713e323ff53610ef58b15d81eb4
+      PRODUCT_SHA: ca1faed6589cd5cc633230ba70b0ff031aff7bfc
       SHOPGATE_GENERATED_SANDBOX: '1'
       NEXT_TELEMETRY_DISABLED: '1'
       SHOPGATE_EVAL_TRIGGER: release
       SHOPGATE_EVAL_MODE: e2e
-      PI_AGENT_BUILD_REVISION: 0d8f766cb5949713e323ff53610ef58b15d81eb4
+      PI_AGENT_BUILD_REVISION: ca1faed6589cd5cc633230ba70b0ff031aff7bfc
       PROJECTS_DIR: ./tmp/release-evidence-projects
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 0d8f766cb5949713e323ff53610ef58b15d81eb4
+          ref: ca1faed6589cd5cc633230ba70b0ff031aff7bfc
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
@@ -45,7 +45,7 @@ jobs:
           import os,re
           from pathlib import Path
           workflow=Path('.github/workflows/release-evidence.yml').read_text()
-          assert 'runs-on: ubuntu-latest' in workflow and "node-version: '24'" in workflow
+          assert 'runs-on: ubuntu-22.04' in workflow and "node-version: '24'" in workflow
           with open(os.environ['GITHUB_ENV'],'a') as f:
               for key in ('DATABASE_URL','REDIS_URL','SHOPGATE_COMMERCE_API_URL'):
                   value,=re.findall(r'^      '+key+r': (.+)$',workflow,re.M)

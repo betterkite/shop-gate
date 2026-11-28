@@ -91,6 +91,14 @@
 `GET /api/v1/commerce/analytics/{overview|trend|rfm|channel-campaign|profit|inventory|lifecycle|price-elasticity|drilldown}`
 提供 P28 经营分析数据；`/analytics-workbench` 将这些结果组织成总览、分群、渠道、利润、库存、商品阶段、价格带和下钻视图。`trend` 支持沿商品、类目、渠道或活动范围刷新日趋势；价格弹性在缺少同一商品多价格观察时只返回价格带对比和数据缺口，不伪造弹性系数；契约登记了对照/处理组价格实验观察时，响应还会返回两组购买率差异，并明确合成实验边界。
 
+总览、渠道、利润、库存、补货、商品阶段、留存和价格实验这八类扩展分析都接受 `start` 与 `end`。同时传入两个日期即可指定统计范围，首尾两天都计入，交易和会话按 UTC 划分自然日。例如查询 12 月 3 日当天的价格实验，可使用以下请求。
+
+```http
+GET /api/v1/commerce/analytics/price-elasticity?dataset_id=retail-demo-expanded-v1&start=2017-12-03&end=2017-12-03
+```
+
+响应的 `analysis_window` 给出本次统计日期，`contract.window_start` 与 `contract.window_end` 给出整套数据的日期。两段日期没有交集时，`status` 为 `no_data`。省略两个日期时使用整套数据。首购归属和实验分组可追溯至分析期之前，成交和实验观察仅统计所选期间。
+
 | 路由 | 方法 | 调用方 | 责任 |
 | --- | --- | --- | --- |
 | `/api/commerce/query/rewrite` | `POST` | 聊天页、运行规划器 | LLM-first 经营问题改写；所有 purpose 均由所选 LLM 解析语义，并在取数前执行安全决策 |

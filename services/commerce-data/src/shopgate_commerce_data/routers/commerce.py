@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from shopgate_commerce_data import analytics, analytics_jobs, retail
@@ -34,6 +34,21 @@ def _parse_date(value: str | None, fallback: date | None) -> date | None:
         return retail.parse_iso_date(value, fallback)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _analysis_window(
+    start: date | None = None, end: date | None = None
+) -> analytics.AnalysisWindow | None:
+    if start is None and end is None:
+        return None
+    if start is None or end is None or start > end:
+        raise HTTPException(
+            status_code=400, detail="请同时提供开始和结束日期，结束日期不能早于开始日期。"
+        )
+    return analytics.AnalysisWindow(start, end)
+
+
+AnalysisPeriod = Annotated[analytics.AnalysisWindow | None, Depends(_analysis_window)]
 
 
 def create_commerce_router() -> APIRouter:
@@ -327,11 +342,12 @@ def create_commerce_router() -> APIRouter:
     @router.get("/analytics/overview")
     async def analytics_overview(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
         value: Annotated[str | None, Query(max_length=120)] = None,
     ) -> dict[str, Any]:
         try:
-            return await analytics.analytics_overview(dataset_id, dimension, value)
+            return await analytics.analytics_overview(dataset_id, dimension, value, window=window)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -383,39 +399,45 @@ def create_commerce_router() -> APIRouter:
     @router.get("/analytics/retention")
     async def analytics_retention(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
         value: Annotated[str | None, Query(max_length=120)] = None,
     ) -> dict[str, Any]:
         try:
-            return await analytics.retention_metrics(dataset_id, dimension, value)
+            return await analytics.retention_metrics(dataset_id, dimension, value, window=window)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @router.get("/analytics/channel-campaign")
     async def analytics_channel_campaign(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
         value: Annotated[str | None, Query(max_length=120)] = None,
     ) -> dict[str, Any]:
         try:
-            return await analytics.channel_campaign_metrics(dataset_id, dimension, value)
+            return await analytics.channel_campaign_metrics(
+                dataset_id, dimension, value, window=window
+            )
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
     @router.get("/analytics/profit")
     async def analytics_profit(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
         value: Annotated[str | None, Query(max_length=120)] = None,
     ) -> dict[str, Any]:
         try:
-            return await analytics.profit_metrics(dataset_id, dimension, value)
+            return await analytics.profit_metrics(dataset_id, dimension, value, window=window)
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
     @router.get("/analytics/inventory")
     async def analytics_inventory(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         page: Annotated[int, Query(ge=1, le=500)] = 1,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
@@ -424,7 +446,8 @@ def create_commerce_router() -> APIRouter:
     ) -> dict[str, Any]:
         try:
             return await analytics.inventory_analytics(
-                dataset_id, limit, page, dimension, value, health
+                dataset_id, limit, page, dimension, value, health,
+                window=window,
             )
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
@@ -432,6 +455,7 @@ def create_commerce_router() -> APIRouter:
     @router.get("/analytics/replenishment")
     async def analytics_replenishment(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         page: Annotated[int, Query(ge=1, le=500)] = 1,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
@@ -450,6 +474,7 @@ def create_commerce_router() -> APIRouter:
                 lead_time_days,
                 target_days,
                 priority,
+                window=window,
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
@@ -457,6 +482,7 @@ def create_commerce_router() -> APIRouter:
     @router.get("/analytics/lifecycle")
     async def analytics_lifecycle(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         page: Annotated[int, Query(ge=1, le=500)] = 1,
         stage: Annotated[str | None, Query(max_length=20)] = None,
@@ -465,7 +491,8 @@ def create_commerce_router() -> APIRouter:
     ) -> dict[str, Any]:
         try:
             return await analytics.lifecycle_metrics(
-                dataset_id, limit, page, stage, dimension, value
+                dataset_id, limit, page, stage, dimension, value,
+                window=window,
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
@@ -473,6 +500,7 @@ def create_commerce_router() -> APIRouter:
     @router.get("/analytics/price-elasticity")
     async def analytics_price_elasticity(
         dataset_id: Annotated[str, Query(min_length=1, max_length=120)],
+        window: AnalysisPeriod,
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         page: Annotated[int, Query(ge=1, le=500)] = 1,
         dimension: Annotated[str | None, Query(max_length=20)] = None,
@@ -493,6 +521,7 @@ def create_commerce_router() -> APIRouter:
                 stratify_by,
                 balance_by,
                 adjust_by,
+                window=window,
             )
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error

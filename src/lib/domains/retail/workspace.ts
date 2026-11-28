@@ -832,7 +832,10 @@ export async function writeInitialRunPlan(params: {
     queryRewrite,
     entities,
     plannedEntities,
-    window: null,
+    window: inheritPreviousPlan && !queryRewrite.timeRange &&
+      (params.previousPlan?.datasetId ?? null) === (datasetId ?? null)
+      ? params.previousPlan?.window ?? null
+      : null,
     context: {
       datasetId: datasetId ?? null,
       entities: [...entities],

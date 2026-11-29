@@ -1,0 +1,143 @@
+name: Shop Gate v0.1 credential-free sandbox acceptance
+on:
+  push:
+    branches: [codex/v01-r23-acceptance]
+permissions:
+  contents: read
+jobs:
+  preview:
+    name: Construct and open the merged retail dashboard
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      PRODUCT_SHA: 550a47f6476fe5b3a2a454b488b0b8758e1ab5a8
+      SHOPGATE_GENERATED_SANDBOX: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+      SHOPGATE_EVAL_TRIGGER: release
+      SHOPGATE_EVAL_MODE: e2e
+      PI_AGENT_MAX_TURNS: '3'
+      PI_AGENT_BUILD_REVISION: 550a47f6476fe5b3a2a454b488b0b8758e1ab5a8
+      PROJECTS_DIR: ./tmp/release-evidence-projects
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 550a47f6476fe5b3a2a454b488b0b8758e1ab5a8
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: tmp/probe-ref
+          persist-credentials: false
+          sparse-checkout: .github/sandbox-117
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: astral-sh/setup-uv@v8.3.2
+      - name: Check release source and environment
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test -z "${DEEPSEEK_API_KEY:-}${OPENAI_API_KEY:-}${MODELPORT_API_KEY:-}"
+          test "${SHOPGATE_ALLOW_UNSANDBOXED_GENERATED_CODE:-0}" = 0
+          uname -srm
+          printf 'tested-main=%s runner-image=%s image-version=%s event-sha=%s\n' "$PRODUCT_SHA" "$ImageOS" "$ImageVersion" "$GITHUB_SHA"
+          mkdir -p tmp/r7
+          cp tmp/probe-ref/.github/sandbox-117/{release-sandbox-preflight.ts,open-report.cjs} tmp/r7/
+          echo 'c58ef92d248c510e3059bcb7b35fc2f5de24cbde4696f71c1b5e9acd643ae727  tmp/r7/release-sandbox-preflight.ts' | sha256sum -c -
+          python3 - <<'PY'
+          import os,re
+          from pathlib import Path
+          workflow=Path('.github/workflows/release-evidence.yml').read_text()
+          assert 'runs-on: ubuntu-22.04' in workflow and "node-version: '24'" in workflow
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              for key in ('DATABASE_URL','REDIS_URL','SHOPGATE_COMMERCE_API_URL'):
+                  value,=re.findall(r'^      '+key+r': (.+)$',workflow,re.M)
+                  assert '127.0.0.1:' in value
+                  print(key+'='+value,file=f)
+          PY
+      - name: Install release dependencies
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          uv sync --project services/commerce-data --locked --all-groups
+          npm run prisma:generate
+      - id: smoke
+        name: Build and open a minimal page through the production sandbox
+        continue-on-error: true
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          # The workflow event identifies the probe branch. The product checkout is pinned independently.
+          env -u GITHUB_SHA node --import tsx tmp/r7/release-sandbox-preflight.ts
+      - name: Start the isolated retail stack and build the product
+        run: |
+          docker compose up -d --wait timescaledb redis
+          npm run db:init
+          npm run dev:commerce >tmp/release-commerce.log 2>&1 &
+          for attempt in {1..60}; do
+            if curl -fsS --max-time 2 http://127.0.0.1:8000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/health >/dev/null
+          npm run build
+      - id: report
+        name: Submit original R23 and verify its final dashboard in Chromium
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          src=Path('scripts/checks/hosted-release-benchmark.sh').read_text()
+          old='set -- run check:task-e2e -- --campaign "handoff-$(date +%s)" --verify-worker-handoff'
+          assert src.count(old)==1
+          src=src.replace(old,'set -- run check:task-e2e -- --campaign sandbox-117 --only R23 --poll-ms 1000 --timeout-ms 360000 --retain-projects')
+          invoke='env -u DEEPSEEK_API_KEY npm "$@"'
+          assert src.count(invoke)==1
+          Path('tmp/r7/test-r23.sh').write_text(src.replace(invoke,invoke+'\n    env -u DEEPSEEK_API_KEY node tmp/r7/open-report.cjs'))
+          PY
+          python3 -u - <<'PYOBS' &
+          # Read only the test dashboard's structured validation observations.
+          from pathlib import Path
+          import json,time
+          report=Path('tmp/release-evidence-projects/project-e2e-sandbox-117-r23/.data-agent/validation.json')
+          last=None
+          while True:
+              try:
+                  data=json.loads(report.read_text())
+                  state=[(c['id'],c['status'],str(c.get('details') or c.get('summary') or '')[-380:] if c['status']=='failed' else '') for c in data['checks']]
+                  if state!=last:
+                      print('R23 validation snapshot',data.get('passed'),json.dumps(state,ensure_ascii=False),flush=True)
+                      last=state
+              except (FileNotFoundError,json.JSONDecodeError):
+                  pass
+              time.sleep(.25)
+          PYOBS
+          observer=$!
+          trap 'kill "$observer" 2>/dev/null || true' EXIT
+          bash tmp/r7/test-r23.sh --check-handoff
+      - name: Record the outcome and enforce both checks
+        if: always()
+        env:
+          SMOKE_RESULT: ${{ steps.smoke.outcome }}
+          REPORT_RESULT: ${{ steps.report.outcome }}
+        run: |
+          python3 - <<'PY'
+          import os,json
+          from pathlib import Path
+          print('Strict sandbox:',os.environ['SMOKE_RESULT'],'R23 dashboard:',os.environ['REPORT_RESULT'])
+          for f in Path('tmp/release-evidence-projects').glob('project-e2e-sandbox-117-r23/.data-agent/validation.json'):
+              report=json.loads(f.read_text())
+              for check in report['checks']:
+                  if check.get('status')=='failed':
+                      print(check['id'], str(check.get('details') or check.get('summary'))[:700])
+          assert os.environ['SMOKE_RESULT']=='success' and os.environ['REPORT_RESULT']=='success'
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: r23-runner-evidence
+          path: |
+            tmp/task-e2e-sandbox-117-latest.json
+            tmp/release-evidence-projects/project-e2e-sandbox-117-r23/.data-agent/validation.json
+            tmp/sandbox-117-dashboard.png
+            tmp/r23-layout.json
+          if-no-files-found: warn
+      - name: Stop this job's isolated services
+        if: always()
+        run: docker compose down -v

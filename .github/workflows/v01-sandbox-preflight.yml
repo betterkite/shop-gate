@@ -10,17 +10,17 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     env:
-      PRODUCT_SHA: 48e2257836a91fbb00d87e2901cb3ae9fea24d23
+      PRODUCT_SHA: 3cd731a8e0349564409fe4854887d3521d228b79
       SHOPGATE_GENERATED_SANDBOX: '1'
       NEXT_TELEMETRY_DISABLED: '1'
       SHOPGATE_EVAL_TRIGGER: release
       SHOPGATE_EVAL_MODE: e2e
-      PI_AGENT_BUILD_REVISION: 48e2257836a91fbb00d87e2901cb3ae9fea24d23
+      PI_AGENT_BUILD_REVISION: 3cd731a8e0349564409fe4854887d3521d228b79
       PROJECTS_DIR: ./tmp/release-evidence-projects
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 48e2257836a91fbb00d87e2901cb3ae9fea24d23
+          ref: 3cd731a8e0349564409fe4854887d3521d228b79
           persist-credentials: false
       - uses: actions/checkout@v7
         with:

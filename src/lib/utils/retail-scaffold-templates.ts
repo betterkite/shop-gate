@@ -808,7 +808,9 @@ html, body {
 }
 
 .dashboard-shell[data-visual-language="retail-workbench"] .action-strip {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   background: #f8fafc;
 }
 
@@ -917,6 +919,7 @@ html, body {
   .dashboard-shell[data-visual-language="retail-workbench"] .insight-strip,
   .dashboard-shell[data-visual-language="retail-workbench"] .action-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row;
   }
 
   .dashboard-shell[data-visual-language="retail-workbench"] .metric-tile,

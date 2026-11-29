@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { writeAppTypeDeclarations } from 'next/dist/lib/typescript/writeAppTypeDeclarations';
 import { afterEach, describe, expect, it } from 'vitest';
 import { restoreRetailDashboardTemplate, scaffoldBasicNextApp } from './scaffold';
 import {
@@ -218,6 +219,31 @@ describe('restoreRetailDashboardTemplate', () => {
     const after = await fs.stat(packageJsonPath);
     await expect(fs.readFile(packageJsonPath, 'utf8')).resolves.toBe(contents);
     expect(after.mtimeMs).toBe(before.mtimeMs);
+  });
+
+  it('prepares new and existing dashboard declarations for a read-only production build', async () => {
+    const projectPath = await createProject();
+    const expectedPath = await createProject();
+    await writeAppTypeDeclarations({
+      baseDir: expectedPath,
+      distDir: '.next',
+      imageImportsEnabled: true,
+      hasAppDir: true,
+      hasPagesDir: false,
+      strictRouteTypes: false,
+      typedRoutes: false,
+    });
+    const expected = await fs.readFile(path.join(expectedPath, 'next-env.d.ts'), 'utf8');
+    const declaration = path.join(projectPath, 'next-env.d.ts');
+    await scaffoldBasicNextApp(projectPath, 'new-dashboard');
+    await expect(fs.readFile(declaration, 'utf8')).resolves.toBe(expected);
+
+    // Previous dashboards already had route types but omitted root parameter types.
+    const previous = expected.replace('import "./.next/types/root-params.d.ts";\n', '');
+    expect(previous).not.toBe(expected);
+    await fs.writeFile(declaration, previous);
+    await scaffoldBasicNextApp(projectPath, 'new-dashboard');
+    await expect(fs.readFile(declaration, 'utf8')).resolves.toBe(expected);
   });
 
   it('normalizes the platform TypeScript config before read-only sandbox execution', async () => {

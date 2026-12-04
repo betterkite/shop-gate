@@ -1,7 +1,7 @@
 import { savedSelectionSchema } from './selection-contracts';
 import { z } from 'zod';
-import { biAgentIdentifier, biAgentPageScopeSchema, biAgentSubmissionSchema } from './contracts';
-import { biAgentAnswerSchema, biMetric, biDimension, BI_AGENT_CHART_MAX_ROWS } from './result-contracts';
+import { biAgentFiltersSchema, biAgentIdentifier, biAgentPageScopeSchema, biAgentSubmissionSchema } from './contracts';
+import { biAgentAnswerSchema, biAgentQuerySchema, biMetric, biDimension, BI_AGENT_CHART_MAX_ROWS } from './result-contracts';
 import { definitionEvidenceSchema } from './metric-contracts';
 import { ledgerRowSchema } from '../overview-contracts';
 
@@ -9,7 +9,7 @@ const count = z.number().int().nonnegative();
 const pagination = { total: count, page: z.number().int().positive(), page_size: z.literal(20) };
 const run = z.object({ id: z.string().uuid(), status: z.string(), version: count, createdAt: z.string(),
   finishedAt: z.string().nullable(), cancelRequestedAt: z.string().nullable(), errorCode: z.string().nullable() });
-const question = z.object({ id: z.string().uuid(), instruction: z.string(), model: z.string(), datasetVersion: count,
+const question = z.object({ id: z.string().uuid(), idempotencyKey: biAgentIdentifier.optional(), instruction: z.string(), model: z.string(), datasetVersion: count,
   evidenceSelection: savedSelectionSchema.nullish(), pageScope: biAgentPageScopeSchema, createdAt: z.string(), runs: z.array(run) });
 export const agentAvailabilitySchema = z.object({ workspace_id: biAgentIdentifier, can_run: z.boolean(),
   worker_available: z.boolean(), models: z.array(z.object({ id: biAgentSubmissionSchema.shape.model, name: z.string() })) });
@@ -19,7 +19,10 @@ export const agentQuestionsSchema = z.object({ ...pagination, rows: z.array(ques
   id: z.string().uuid(), title: z.string(), version: count, scope: z.object({ datasetId: biAgentIdentifier, workspaceId: biAgentIdentifier }) }) });
 export const agentAcceptedSchema = z.object({ conversation_id: z.string().uuid(), conversation_version: count,
   replayed: z.boolean(), request: question });
-export const agentAnswerSchema = z.object({ status: z.string(), dataset_version: count.optional(),
+export const BI_READ_LABELS = { metric_dictionary: '查阅指标说明', query_ledger: '查询经营账本', read_result_page: '查看明细分页' };
+export const agentAnswerSchema = z.object({ status: z.string(), dataset_id: biAgentIdentifier.optional(),
+  method: z.object({ title: z.string(), version: z.string(), guidance: z.string(), uri: z.string() }).nullish(),
+  reads: z.array(z.enum(['metric_dictionary', 'query_ledger', 'read_result_page'])).optional(), dataset_version: count.optional(),
   page_scope: biAgentPageScopeSchema.optional(), answer: biAgentAnswerSchema.nullable(),
   definitions: definitionEvidenceSchema.nullable().optional(),
 }).refine((value) => value.answer?.definition_source_id
@@ -28,8 +31,10 @@ export const agentAnswerSchema = z.object({ status: z.string(), dataset_version:
     && value.definitions.metrics.every((metric) => (value.answer!.definition_ids as readonly string[]).includes(metric.id))
   : !value.definitions);
 export const agentResultSchema = z.object({ ...pagination, evidence_id: z.string().uuid(),
-  query: z.object({ dimension: biDimension, metrics: z.array(biMetric) }),
+  query: z.object({ ...biAgentFiltersSchema.shape, dimension: biDimension, metrics: z.array(biMetric),
+    report: biAgentPageScopeSchema.shape.report, hypothetical_unit_cost_cny: biAgentQuerySchema.shape.hypothetical_unit_cost_cny }),
   metadata: z.object({ workspace_id: biAgentIdentifier, dataset_id: biAgentIdentifier, version: count,
+    filters_verified: z.literal(true).optional(), data_cutoff: z.string().nullable().optional(),
     range: z.object({ start: z.string().nullable(), end: z.string().nullable(), refund_basis: z.enum(['payment', 'occurred']) }) }),
   rows: z.array(ledgerRowSchema).max(20) });
 export const agentChartSchema = agentResultSchema.omit({ page: true, page_size: true, rows: true }).extend({

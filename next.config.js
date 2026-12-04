@@ -1,3 +1,4 @@
+const { smallBuildHost } = require('./scripts/shared/build-memory');
 const isStandaloneBuild = process.env.SHOPGATE_STANDALONE_BUILD === '1';
 const enableHsts = /^(?:1|true|yes|on)$/i.test(process.env.SHOPGATE_SECURITY_HSTS || '');
 const projectRoot = __dirname;
@@ -65,6 +66,8 @@ const nextConfig = {
     proxyClientMaxBodySize: '81mb',
     optimizeCss: false,
     scrollRestoration: true,
+    // Small hosts can have more visible CPUs than available memory for page workers.
+    ...(smallBuildHost ? { cpus: 1 } : {}),
     webpackMemoryOptimizations: true,
     webpackBuildWorker: true,
   },

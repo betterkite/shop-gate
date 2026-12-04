@@ -485,3 +485,9 @@ def demo_files(generated: dict) -> list[CsvFile]:
         )
         for resource in SPECS
     ]
+
+
+def prepare_demo_files(plan: DemoPlan) -> tuple[list[CsvFile], dict]:
+    """Keep only CSV sources and their manifest during the database trial."""
+    generated = generate_demo(plan)
+    return demo_files(generated), generated["manifest"]

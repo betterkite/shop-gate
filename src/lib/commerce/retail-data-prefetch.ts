@@ -15,8 +15,10 @@ import path from 'node:path';
 import {
   appendRetailWorkspaceEvent,
   ensureRetailWorkspace,
+  saveRetailDataFallback,
   type RetailRunPlan,
 } from '@/lib/domains/retail/workspace';
+import { missingRetailDashboardData } from '@/lib/domains/retail/agent-tools/dashboard-spec';
 import { resolveRetailAnalysisWindow } from './retail-analysis-window';
 import { buildRetailBiOverview } from '@/lib/domains/retail/bi-dataset';
 import { RETAIL_RUN_PLAN_RELATIVE_PATH } from '@/lib/domains/retail/workspace-artifacts';
@@ -35,6 +37,7 @@ export interface PrefetchResult {
   summary?: string;
   finalDataPath?: string;
   datasetKeys?: string[];
+  fallbackPlan?: RetailRunPlan;
   warnings?: string[];
   rawFiles?: string[];
 }
@@ -45,10 +48,10 @@ function asRecord(value: unknown): JsonRecord | null {
     : null;
 }
 
-async function fetchCommerceJson(apiPath: string, query: Record<string, string> = {}): Promise<JsonRecord> {
+async function fetchCommerceJson(apiPath: string, query: Record<string, string | string[]> = {}): Promise<JsonRecord> {
   const url = new URL(apiPath, COMMERCE_API_BASE);
   for (const [key, value] of Object.entries(query)) {
-    url.searchParams.set(key, value);
+    for (const entry of Array.isArray(value) ? value : [value]) url.searchParams.append(key, entry);
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -242,36 +245,6 @@ function isoDay(value: string): string {
   return value.slice(0, 10);
 }
 
-function numberValue(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : Number(value) || 0;
-}
-
-function buildFunnelStages(counts: Record<string, number>): JsonRecord[] {
-  const stages: JsonRecord[] = [];
-  let previous = 0;
-  for (const [order, stage] of ['pv', 'fav', 'cart', 'buy'].entries()) {
-    const events = Math.max(0, Math.round(numberValue(counts[stage])));
-    stages.push({
-      stage,
-      order,
-      events,
-      unique_users: null,
-      conversion_from_previous: previous > 0 ? Number((events / previous).toFixed(6)) : null,
-    });
-    previous = events;
-  }
-  return stages;
-}
-
-function sumFunnelCounts(rows: JsonRecord[]): Record<string, number> {
-  return rows.reduce<Record<string, number>>((totals, row) => {
-    for (const stage of ['pv', 'fav', 'cart', 'buy']) {
-      totals[stage] = (totals[stage] ?? 0) + numberValue(row[stage]);
-    }
-    return totals;
-  }, {});
-}
-
 async function fetchFunnelDatasets(params: {
   datasetId?: string;
   start: string;
@@ -285,43 +258,31 @@ async function fetchFunnelDatasets(params: {
 }): Promise<{ funnel: JsonRecord | null; funnelDaily: JsonRecord | null }> {
   if (params.datasetId) {
     try {
+      if (params.itemIds.length + params.categoryIds.length > 1) {
+        throw new Error('当前数据集的流量明细仅支持每次核对一个商品或类目。');
+      }
       const scope = params.itemIds.length === 1
         ? { dimension: 'item', value: String(params.itemIds[0]) }
         : params.categoryIds.length === 1
           ? { dimension: 'category', value: String(params.categoryIds[0]) }
           : null;
-      const trend = await fetchCommerceJson('/api/v1/commerce/analytics/trend', {
-        dataset_id: params.datasetId,
-        ...(scope ?? {}),
-      });
-      const trendRows = Array.isArray(trend.rows) ? trend.rows : [];
-      let counts = sumFunnelCounts(trendRows);
-      let detail: JsonRecord | null = null;
-      if (scope) {
-        detail = await fetchCommerceJson('/api/v1/commerce/analytics/drilldown', {
-          dataset_id: params.datasetId,
-          dimension: scope.dimension,
-          value: scope.value,
-          limit: '1',
-        });
-        const result = Array.isArray(detail.results) ? asRecord(detail.results[0]) : null;
-        if (result) {
-          counts = {
-            pv: numberValue(result.pv),
-            fav: numberValue(result.fav),
-            cart: numberValue(result.cart),
-            buy: numberValue(result.buy),
-          };
-        }
+      const query = { dataset_id: params.datasetId, start: params.start, end: params.end,
+        include_funnel: 'true', ...(scope ?? {}) };
+      const trend = await fetchCommerceJson('/api/v1/commerce/analytics/trend', query);
+      const window = asRecord(trend.window);
+      if (trend.dataset_id !== params.datasetId || window?.start !== params.start || window?.end !== params.end ||
+          !Array.isArray(trend.stages) || !Array.isArray(trend.rows)) {
+        throw new Error('流量明细与所选数据集或日期不一致。');
       }
+      const trendRows = trend.rows;
       const funnel = {
         dataset_id: params.datasetId,
         start: params.start,
         end: params.end,
         filter: scope,
         ...(typeof trend.context_url === 'string' ? { context_url: trend.context_url } : {}),
-        stages: buildFunnelStages(counts),
-        unique_users: {},
+        stages: trend.stages,
+        unique_users: trend.unique_users,
         source: 'analytics dataset API',
       };
       const funnelDaily = {
@@ -340,7 +301,7 @@ async function fetchFunnelDatasets(params: {
         params.sources.push({
           dataset: key,
           source: endpoint,
-          endpoint: `${endpoint}?dataset_id=${params.datasetId}`,
+          endpoint: `${endpoint}?${new URLSearchParams(query)}`,
           artifact_path: `data_file/raw/${key}.json`,
           status: 'success',
           fetched_at: new Date().toISOString(),
@@ -456,6 +417,7 @@ async function fetchInventoryDataset(params: {
   start: string;
   end: string;
   itemIds: number[];
+  categoryIds: number[];
   rawDir: string;
   rawFiles: string[];
   warnings: string[];
@@ -466,15 +428,17 @@ async function fetchInventoryDataset(params: {
       start: params.start,
       end: params.end,
       limit: '100',
+      item_id: params.itemIds.map(String),
+      category_id: params.categoryIds.map(String),
     });
     const items = Array.isArray(payload.items) ? payload.items : [];
-    const scoped = params.itemIds.length > 0
-      ? items.filter((item) => params.itemIds.includes(Number(item.item_id)))
-      : items;
     const dataset = {
       window: { start: params.start, end: params.end },
       synthetic_fields: ['price', 'stock'],
-      items: scoped,
+      items,
+      scope: payload.scope,
+      stock_as_of: payload.stock_as_of ?? null,
+      stock_basis: payload.stock_basis,
       health: payload.health ?? null,
     };
     const filePath = path.join(params.rawDir, 'inventory-risk.json');
@@ -618,23 +582,22 @@ export async function prefetchRetailDataForRunPlan(params: {
     start: isoDay(firstEvent ?? new Date().toISOString()),
     end: isoDay(lastEvent ?? new Date().toISOString()),
   };
-  if (params.plan.visualization?.templateId === 'analytics-bi') {
-    try {
-      if (!firstEvent || !lastEvent) throw new Error('当前数据集缺少可用的经营日期。');
-      window = resolveRetailAnalysisWindow(params.plan, window);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '无法确定分析日期。';
-      await appendRetailWorkspaceEvent(params.projectPath, {
-        event_type: 'data_prefetch_failed', stage: 'data_collection', status: 'error',
-        run_id: runId, summary: message,
-      });
-      return { skipped: true, summary: message };
-    }
+  try {
+    if (!firstEvent || !lastEvent) throw new Error('当前数据集缺少可用的经营日期。');
+    window = resolveRetailAnalysisWindow(params.plan, window);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '无法确定分析日期。';
+    await appendRetailWorkspaceEvent(params.projectPath, {
+      event_type: 'data_prefetch_failed', stage: 'data_collection', status: 'error',
+      run_id: runId, summary: message,
+    });
+    return { skipped: true, summary: message };
   }
   const categoryIds = [...params.plan.plannedEntities.categoryIds];
   const itemIds = [...params.plan.plannedEntities.itemIds];
 
   const datasetKeys = planDatasetKeys(params.plan);
+  const defaultCatalog = !params.plan.datasetId;
   const datasets: JsonRecord = { meta: { ...meta, window } };
 
   if (datasetKeys.has('funnel')) {
@@ -652,7 +615,7 @@ export async function prefetchRetailDataForRunPlan(params: {
     if (funnel) datasets.funnel = { ...funnel, window };
     if (funnelDaily) datasets.funnelDaily = { window, rows: Array.isArray(funnelDaily.rows) ? funnelDaily.rows : [] };
   }
-  if (datasetKeys.has('categories')) {
+  if (defaultCatalog && datasetKeys.has('categories')) {
     const categories = await fetchCategoriesDataset({
       start: window.start,
       end: window.end,
@@ -665,8 +628,9 @@ export async function prefetchRetailDataForRunPlan(params: {
     });
     if (categories) datasets.categories = categories;
   }
-  if (datasetKeys.has('inventoryRisk')) {
+  if (defaultCatalog && datasetKeys.has('inventoryRisk')) {
     const inventoryRisk = await fetchInventoryDataset({
+      categoryIds,
       start: window.start,
       end: window.end,
       itemIds,
@@ -677,7 +641,7 @@ export async function prefetchRetailDataForRunPlan(params: {
     });
     if (inventoryRisk) datasets.inventoryRisk = inventoryRisk;
   }
-  if (datasetKeys.has('summary')) {
+  if (defaultCatalog && datasetKeys.has('summary')) {
     const summary = await fetchSummaryDataset({
       end: window.end,
       rawDir,
@@ -690,7 +654,7 @@ export async function prefetchRetailDataForRunPlan(params: {
 
   // 价库看板需要跨主题 BI 拆解：行为流、类目、库存之外补充渠道和
   // 高流量商品表现；成本/毛利等行为流没有的字段由可复现合成投影生成。
-  if (params.plan.capabilityId === 'price_inventory') {
+  if (defaultCatalog && params.plan.capabilityId === 'price_inventory') {
     const channels = await fetchChannelsDataset({
       start: window.start,
       end: window.end,
@@ -719,22 +683,18 @@ export async function prefetchRetailDataForRunPlan(params: {
       channels,
       summary: asRecord(datasets.summary),
     });
-    if (params.plan.visualization?.templateId === 'analytics-bi') {
-      Object.assign(datasets, await fetchExpandedAnalyticsDatasets({
-        datasetId: params.plan.datasetId ?? DEFAULT_ANALYTICS_DATASET_ID,
-        window,
-        rawDir,
-        rawFiles,
-        warnings,
-        sources,
-      }));
-    }
+  }
+  if (params.plan.visualization?.templateId === 'analytics-bi' && !itemIds.length && !categoryIds.length) {
+    Object.assign(datasets, await fetchExpandedAnalyticsDatasets({
+      datasetId: params.plan.datasetId ?? DEFAULT_ANALYTICS_DATASET_ID,
+      window, rawDir, rawFiles, warnings, sources,
+    }));
   }
 
   const itemDailyRequired = params.plan.dataRequirements.some(
     (endpoint) => endpoint.includes('/items/'),
   );
-  if (itemDailyRequired && itemIds.length > 0) {
+  if (defaultCatalog && itemDailyRequired && itemIds.length > 0) {
     const itemDailyRows: JsonRecord[] = [];
     for (const itemId of itemIds.slice(0, 20)) {
       try {
@@ -742,7 +702,7 @@ export async function prefetchRetailDataForRunPlan(params: {
           `/api/v1/commerce/items/${itemId}/daily`,
           { start: window.start, end: window.end },
         );
-        if (Array.isArray(rows)) itemDailyRows.push(...(rows as JsonRecord[]));
+        if (Array.isArray(rows.rows)) itemDailyRows.push(...rows.rows);
         sources.push({
           source: '/api/v1/commerce/itemDaily',
           dataset: 'itemDaily',
@@ -823,12 +783,16 @@ export async function prefetchRetailDataForRunPlan(params: {
   });
 
   // 窗口/实体回写 run plan（final data 身份校验依赖 plan 与最终数据一致）。
-  const updatedPlan: RetailRunPlan = {
+  let updatedPlan: RetailRunPlan = {
     ...params.plan,
     window,
     plannedEntities: { categoryIds, itemIds },
     updatedAt: new Date().toISOString(),
   };
+  const templateId = updatedPlan.visualization?.templateId;
+  const missing = templateId && updatedPlan.visualization.required && updatedPlan.queryRewrite?.outputIntent === 'dashboard'
+    ? missingRetailDashboardData(templateId, finalData) : [];
+  if (missing.length) updatedPlan = await saveRetailDataFallback(params.projectPath, updatedPlan, missing);
   await writeWorkspaceJsonAtomic(params.projectPath, RETAIL_RUN_PLAN_RELATIVE_PATH, updatedPlan);
 
   await appendRetailWorkspaceEvent(params.projectPath, {
@@ -843,6 +807,7 @@ export async function prefetchRetailDataForRunPlan(params: {
   });
 
   return {
+    ...(missing.length ? { fallbackPlan: updatedPlan, summary: '当前数据缺少' + missing.join('、') + '，已转为问答。' } : {}),
     finalDataPath: 'data_file/final/dashboard-data.json',
     datasetKeys: Object.keys(datasets),
     warnings,

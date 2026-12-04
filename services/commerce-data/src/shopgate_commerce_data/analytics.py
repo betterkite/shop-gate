@@ -12,7 +12,7 @@ from math import ceil, erfc, sqrt
 from typing import Any
 from urllib.parse import quote
 
-from shopgate_commerce_data.retail import fetch_all
+from shopgate_commerce_data.retail import fetch_all, funnel_stages
 
 ANALYTICS_LIMITATIONS = [
     "用户画像、渠道/活动归因、成本、退款、履约和库存快照均为合成字段",
@@ -298,12 +298,14 @@ def classify_rfm(recency_days: int, frequency: int, monetary: float, monetary_p7
 RFM_SEGMENTS = frozenset({"流失风险", "高价值", "新近购买", "稳定复购"})
 
 
-def inventory_health_label(closing_stock: int, average_daily_sold: float, days_cover: float) -> str:
+def inventory_health_label(
+    closing_stock: int, average_daily_sold: float, days_cover: float | None
+) -> str:
     if closing_stock <= 0:
         return "缺货风险"
     if average_daily_sold <= 0:
         return "有库存但无销量"
-    if days_cover > 45:
+    if days_cover is not None and days_cover > 45:
         return "库存积压"
     return "库存正常"
 
@@ -408,6 +410,7 @@ async def analytics_trend(
     filter_value: str | None = None,
     start: str | None = None,
     end: str | None = None,
+    *, include_funnel: bool = False,
 ) -> dict[str, Any]:
     """Return a daily trend that follows the optional workbench drilldown scope."""
 
@@ -559,6 +562,16 @@ async def analytics_trend(
         },
         "rows": rows,
     }
+    if include_funnel and dimension not in {"channel", "campaign"}:
+        stages = await fetch_all(
+            "SELECT behavior_type, COUNT(*) AS events, COUNT(DISTINCT user_id) AS users "
+            "FROM commerce.dataset_behavior_events WHERE dataset_id = %s"
+            + behavior_date_clause + behavior_clause + " GROUP BY behavior_type",
+            tuple(behavior_params),
+        )
+        users = {r["behavior_type"]: int(r["users"]) for r in stages}
+        payload["unique_users"] = users
+        payload["stages"] = funnel_stages({r["behavior_type"]: r["events"] for r in stages}, users)
     context_view = "drilldown" if dimension is not None and value is not None else "trend"
     context_url = (
         f"/analytics-workbench?view={context_view}&dataset_id={quote(dataset_id)}"
@@ -1049,7 +1062,7 @@ async def inventory_analytics(
     for row in rows:
         closing_stock = int(row["closing_stock"] or 0)
         average_daily_sold = _number(row["average_daily_sold"])
-        days_cover = closing_stock / max(average_daily_sold, 0.01)
+        days_cover = closing_stock / average_daily_sold if average_daily_sold > 0 else None
         label = inventory_health_label(closing_stock, average_daily_sold, days_cover)
         risk_counts[label] = risk_counts.get(label, 0) + 1
         all_items.append(
@@ -1060,7 +1073,7 @@ async def inventory_analytics(
                 "reserved_qty": int(row["reserved_qty"] or 0),
                 "sold_units": int(row["sold_units"] or 0),
                 "average_daily_sold": round(average_daily_sold, 4),
-                "days_cover": round(days_cover, 2),
+                "days_cover": round(days_cover, 2) if days_cover is not None else None,
                 "health_label": label,
             }
         )
@@ -1077,7 +1090,7 @@ async def inventory_analytics(
         period=window,
         scope=scope,
         metric_definition={
-            "days_cover": "结存库存 ÷ 平均日销量；无销量商品用 0.01 防止除零",
+            "days_cover": "期末库存除以平均日销量。期间销量为零时无法计算可售天数。",
             "health_label": "库存正常、库存积压、缺货风险或有库存但无销量",
         },
         item_count=len(rows),
@@ -1139,7 +1152,7 @@ async def replenishment_forecast(
         reserved_qty = int(row.get("reserved_qty") or 0)
         available_stock = max(closing_stock - reserved_qty, 0)
         available_days_cover = (
-            available_stock / average_daily_sold if average_daily_sold > 0 else 0.0
+            available_stock / average_daily_sold if average_daily_sold > 0 else None
         )
         if average_daily_sold <= 0:
             priority = "无销量先观察"
@@ -1163,7 +1176,9 @@ async def replenishment_forecast(
             {
                 **row,
                 "available_stock": available_stock,
-                "available_days_cover": round(available_days_cover, 2),
+                "available_days_cover": (
+                    round(available_days_cover, 2) if available_days_cover is not None else None
+                ),
                 "forecast_units_for_target": round(
                     average_daily_sold * coverage_days, 2
                 ),

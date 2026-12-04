@@ -40,7 +40,10 @@ if (provision.signal || provision.status !== 0) {
 
 const vitestPackage = require.resolve('vitest/package.json');
 const vitestBin = path.join(path.dirname(vitestPackage), 'vitest.mjs');
-const testFiles = [
+const { requiredControls, verifyRuntimeControls } = require('./runtime-control-cases');
+const runtimeOnly = process.argv.includes('--run-runtime-controls');
+const workbenchRoots = ['src/lib/workbench', 'src/app/api/workbench'];
+const testFiles = runtimeOnly ? Object.keys(requiredControls) : [
   'src/lib/agent/runtime/prisma-repository.integration.test.ts',
   'src/lib/services/pi-agent-tool-approval-store.integration.test.ts',
   'src/lib/agent/runtime/bi-scope.integration.test.ts',
@@ -50,29 +53,40 @@ const testFiles = [
   'src/lib/bi/agent/execution.integration.test.ts',
   'src/lib/services/pi-agent-usage-reconciliation.integration.test.ts',
   'src/lib/services/pi-agent-execution-accounting.integration.test.ts',
+  ...workbenchRoots.flatMap(root => fs.readdirSync(root, { recursive: true })
+    .filter(file => file.endsWith('.integration.test.ts'))
+    .sort()
+    .map(file => path.join(root, file))),
 ];
 const reports = fs.mkdtempSync(path.join(os.tmpdir(), 'shopgate-agent-pg-report-'));
 let exitCode = 1;
 try {
   const reportPath = path.join(reports, 'result.json');
-  const result = spawnSync(process.execPath, [vitestBin, 'run', ...testFiles,
+  // Serialize files so the verifier only services one suite's connections at a time.
+  // Concurrency inside individual claim, lease and idempotency tests is unchanged.
+  const workbenchFlags = runtimeOnly ? {} : Object.fromEntries(
+    ['FLOWS', 'AUTOMATION', 'BOARDS', 'CONNECTIONS', 'LIBRARY', 'CHAT', 'PROJECT_STUDIO']
+      .map(name => ['SHOPGATE_' + name + '_TEST_POSTGRES', '1'])
+  );
+  const result = spawnSync(process.execPath, [vitestBin, 'run', '--no-file-parallelism', ...testFiles,
     '--reporter=default', '--reporter=json', `--outputFile=${reportPath}`], {
     cwd: process.cwd(),
-    env: { ...process.env, DATABASE_URL: databaseUrl },
+    env: { ...process.env, ...workbenchFlags, DATABASE_URL: databaseUrl },
     stdio: 'inherit',
   });
   if (result.error) throw result.error;
+  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  if (runtimeOnly) verifyRuntimeControls(report, process.cwd());
   if (result.signal || result.status !== 0) {
     throw new Error(`Vitest failed: ${result.signal ?? result.status}`);
   }
-  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
   if (report.success !== true || !Number.isInteger(report.numTotalTests)
-      || report.numTotalTests < 88 || report.numPendingTests !== 0
+      || (runtimeOnly ? report.numTotalTests === 0 : report.numTotalTests < 88) || report.numPendingTests !== 0
       || report.numTodoTests !== 0 || report.numFailedTests !== 0
       || report.numPassedTests !== report.numTotalTests) {
     throw new Error('The required PostgreSQL checks did not all execute and pass.');
   }
-  console.log(`[pi-agent-postgres] ${report.numPassedTests} real PostgreSQL tests passed; none skipped.`);
+  console.log(`[pi-agent-postgres] ${report.numPassedTests} tests passed on the isolated run; none skipped.`);
   exitCode = 0;
 } catch (error) {
   console.error(`[pi-agent-postgres] ${error.message}`);

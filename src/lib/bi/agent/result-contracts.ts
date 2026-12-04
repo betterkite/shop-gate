@@ -39,6 +39,7 @@ export function scopedBiAgentQuery(page: unknown, raw: unknown) {
 }
 export const biAgentLedgerPageSchema = ledgerTableSchema.extend({
   page_size: z.literal(100), total: z.number().int().nonnegative().max(10_000_000),
+  filters_verified: z.literal(true).optional(),
   rows: z.array(ledgerRowSchema).max(100), algorithm_version: z.string().min(1),
   data_cutoff: z.string().nullable(), notes: z.array(z.string()).default([]),
 });

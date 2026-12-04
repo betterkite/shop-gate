@@ -6,6 +6,10 @@ import accessControlConfig from '../../../config/access-control.json';
  * deploy-time JSON policy from drifting apart.
  */
 export const PERMISSION_ACTIONS = [
+  'workbench.read',
+  'workbench.edit',
+  'workbench.run',
+  'workbench.deliver',
   'project.create',
   'project.read',
   'project.update',

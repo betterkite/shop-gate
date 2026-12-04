@@ -30,6 +30,10 @@ describe('authorization policy', () => {
   it('extracts project ids from every project-scoped ingress', () => {
     expect(projectIdFromPath('/api/projects/project-1/files')).toBe('project-1');
     expect(projectIdFromPath('/api/chat/project%202/messages')).toBe('project 2');
+    expect(projectIdFromPath('/workbench/chat')).toBeNull();
+    expect(projectIdFromPath('/workbench/chat/')).toBeNull();
+    expect(projectIdFromPath('/api/projects/workbench/files')).toBe('workbench');
+    expect(projectIdFromPath('/workbench-research/chat')).toBe('workbench-research');
     expect(projectIdFromPath('/project-3/chat')).toBe('project-3');
     expect(projectIdFromPath('/api/commerce/capabilities')).toBeNull();
   });

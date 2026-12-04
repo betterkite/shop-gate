@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RetailRunPlan } from '@/lib/domains/retail/workspace';
+import { missingRetailDashboardData } from '@/lib/domains/retail/agent-tools/dashboard-spec';
 import { prefetchRetailDataForRunPlan } from './retail-data-prefetch';
 import { resolveRetailAnalysisWindow } from './retail-analysis-window';
 
@@ -27,6 +28,48 @@ describe('expanded commerce analysis dates', () => {
     expect(dates('2017年11月25日至2017年12月3日')).toEqual(selected);
     expect(() => dates('2017-11-31')).toThrow();
     expect(() => dates('2017-12-03 至 2017-12-01')).toThrow();
+  });
+
+  it('recognizes real inventory rows and plain-language actions from the price and inventory template', () => {
+    const item = { price: 10, stock: 20, sold: 0, views: 8, sell_through_ratio: null, buy_conversion: 0 };
+    const overview = { kpis: Array.from({ length: 6 }, () => ({ value: 1 })), daily: [{}, {}],
+      actions: ['核对这件商品的销量', '检查浏览后的购买情况'] };
+    const data = { datasets: { inventoryRisk: { items: [item] }, biOverview: overview } };
+    expect(missingRetailDashboardData('price-inventory', data)).toEqual([]);
+    expect(missingRetailDashboardData('price-inventory', { datasets: { ...data.datasets,
+      biOverview: { ...overview, actions: [] } } })).toHaveLength(1);
+  });
+
+  it('uses only the chosen dataset and falls back to a scoped answer before rendering', async () => {
+    const projectPath = await fs.mkdtemp(path.join(os.tmpdir(), 'shopgate-data-fallback-'));
+    projects.push(projectPath);
+    const paths: string[] = [];
+    vi.stubGlobal('fetch', async (input: URL) => {
+      const url = new URL(input);
+      paths.push(url.pathname);
+      expect(url.searchParams.get('dataset_id')).toBe('new-store');
+      if (url.pathname.endsWith('/meta')) return Response.json({
+        first_event_ts: available.start, last_event_ts: available.end,
+      });
+      expect(url.pathname).toBe('/api/v1/commerce/analytics/trend');
+      expect(url.searchParams.get('start')).toBe(selected.start);
+      expect(url.searchParams.get('end')).toBe(selected.end);
+      return Response.json({ dataset_id: 'new-store', window: selected, rows: [], stages: [] });
+    });
+    const plan = { status: 'planned', runId: 'test-named', datasetId: 'new-store', capabilityId: 'daily_brief',
+      question: '最近九天的经营日报', entities: [], dataRequirements: [], plannedEntities: { categoryIds: [], itemIds: [] },
+      visualization: { required: true, templateId: 'daily-brief' }, expectedArtifacts: ['app/page.tsx', 'evidence/sources.json'],
+      timeRange: '最近 9 天', queryRewrite: { status: 'ready', outputIntent: 'dashboard', rewrittenQuery: '输出方式：生成可验证看板',
+        targetCandidates: [], resolvedEntities: [], issues: [], analysisFocus: { id: 'daily_brief', label: '经营日报' } },
+    } as unknown as RetailRunPlan;
+    const result = await prefetchRetailDataForRunPlan({ projectPath, plan });
+    expect(paths).toContain('/api/v1/commerce/meta');
+    expect(result.fallbackPlan).toMatchObject({ window: selected, visualization: { required: false },
+      queryRewrite: { outputIntent: 'answer' }, expectedArtifacts: ['evidence/sources.json'] });
+    const task = JSON.parse(await fs.readFile(path.join(projectPath, '.data-agent/task.json'), 'utf8'));
+    expect(task.output).toBe('answer');
+    expect(task.objective).toContain('经营汇总');
+    expect(result.datasetKeys).not.toContain('categories');
   });
 
   it('records the same dates in all expanded requests and rejects mismatched response ranges', async () => {

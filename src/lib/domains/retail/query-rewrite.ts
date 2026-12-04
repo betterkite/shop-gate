@@ -1,3 +1,4 @@
+import { serializeRetailVisualizationTemplate, type RetailDisplayNeed } from './visualization-templates';
 import { extractExplicitEntityRefs } from '@/lib/domains/retail/entity-aliases';
 import { getProjectLlmConfig } from '@/lib/config/llm';
 
@@ -118,6 +119,7 @@ export interface RetailQueryRewriteResult {
   timeRange: RetailQueryTimeRange | null;
   analysisFocus: RetailQueryFocus;
   outputIntent: 'dashboard' | 'answer';
+  delivery?: { requested: 'dashboard' | 'answer'; needs: RetailDisplayNeed[]; missing: RetailDisplayNeed[] };
   /** 全库口径：数据窗口内全部类目/商品（不特指某实体）。 */
   broadUniverse: boolean;
   safety: RetailQueryRewriteSafety;
@@ -133,6 +135,7 @@ export type RetailEntityResolver = (
 ) => Promise<unknown>;
 
 export interface RetailQuerySemanticDraft {
+  displayNeeds?: RetailDisplayNeed[];
   targetCandidates: string[];
   timeRange: RetailQueryTimeRange | null;
   analysisFocus: RetailQueryFocus;
@@ -141,6 +144,7 @@ export interface RetailQuerySemanticDraft {
 }
 
 export interface RetailQueryLlmSemantics {
+  displayNeeds?: RetailDisplayNeed[];
   targetCandidates: string[];
   timeRange: (Omit<RetailQueryTimeRange, 'source' | 'value'> & {
     value?: number | null;
@@ -624,7 +628,10 @@ function mergeLlmSemantics(params: {
   const answerOnlyEvidence = typeof params.llm.answerOnlyEvidence === 'string'
     ? literalEvidence(params.query, params.llm.answerOnlyEvidence, 160)
     : null;
-  const validAnswerOnlyEvidence = Boolean(answerOnlyEvidence);
+  // Explicit opt-out needs a literal quote. A straightforward question can be answered
+  // directly without requiring the user to say “do not generate a dashboard”.
+  const validAnswerOnlyEvidence = Boolean(answerOnlyEvidence) ||
+    (params.llm.displayNeeds !== undefined && !params.llm.answerOnlyEvidence);
   const outputIntent = params.llm.outputIntent === 'answer' && validAnswerOnlyEvidence
     ? 'answer'
     : 'dashboard';
@@ -651,6 +658,7 @@ function mergeLlmSemantics(params: {
 
   return {
     draft: {
+      displayNeeds: params.llm.displayNeeds,
       targetCandidates: safeTargets,
       timeRange,
       analysisFocus: { id: focusId, label: FOCUS_LABELS[focusId] },
@@ -798,6 +806,14 @@ function shouldInferBroadUniverse(params: {
     rankedProducts ||
     describesCatalogAggregate(params.query, params.focusId)
   );
+}
+
+export function matchRetailDelivery(requested: 'answer' | 'dashboard', needs: RetailDisplayNeed[],
+  capabilityId: string, instruction: string, requestedVariantId?: string | null) {
+  const template = serializeRetailVisualizationTemplate(capabilityId, { instruction, requestedVariantId });
+  const missing = needs.filter((need) => !template.covers.includes(need));
+  const outputIntent = requested === 'answer' || !needs.length || missing.length ? 'answer' as const : 'dashboard' as const;
+  return { outputIntent, delivery: { requested, needs, missing } };
 }
 
 export async function rewriteRetailQuery(
@@ -975,6 +991,10 @@ export async function rewriteRetailQuery(
     llm: llmExecution,
   };
 
+  const capabilityHint = options.requestedCapabilityId ?? capabilityHintForFocus(semanticDraft.analysisFocus.id);
+  const presentation = semanticDraft.displayNeeds
+    ? matchRetailDelivery(semanticDraft.outputIntent, semanticDraft.displayNeeds, capabilityHint, originalQuery)
+    : { outputIntent: semanticDraft.outputIntent };
   return {
     schemaVersion: RETAIL_QUERY_REWRITE_SCHEMA_VERSION,
     originalQuery,
@@ -983,20 +1003,19 @@ export async function rewriteRetailQuery(
       targets: canonicalTargets.length > 0 ? canonicalTargets : targetCandidates,
       timeRange: semanticDraft.timeRange,
       focus: semanticDraft.analysisFocus,
-      outputIntent: semanticDraft.outputIntent,
+      outputIntent: presentation.outputIntent,
       broadUniverse: semanticDraft.broadUniverse,
     }),
     status,
     confidence,
-    capabilityHint:
-      options.requestedCapabilityId ?? capabilityHintForFocus(semanticDraft.analysisFocus.id),
+    capabilityHint,
     targetCandidates,
     resolvedEntities,
     unresolvedTargets,
     ambiguousTargets,
     timeRange: semanticDraft.timeRange,
     analysisFocus: semanticDraft.analysisFocus,
-    outputIntent: semanticDraft.outputIntent,
+    ...presentation,
     broadUniverse: semanticDraft.broadUniverse,
     safety,
     issues,

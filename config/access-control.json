@@ -109,6 +109,22 @@
     "platform.tokens.manage": {
       "scope": "platform",
       "description": "Manage platform-wide provider tokens"
+    },
+    "workbench.read": {
+      "scope": "account",
+      "description": "View the Agent workbench"
+    },
+    "workbench.edit": {
+      "scope": "account",
+      "description": "Edit Agent workspace resources"
+    },
+    "workbench.run": {
+      "scope": "account",
+      "description": "Run Agents and workflows"
+    },
+    "workbench.deliver": {
+      "scope": "account",
+      "description": "Authorize automatic outbound delivery"
     }
   },
   "profiles": {
@@ -133,7 +149,10 @@
         "commerce.query.rewrite.llm",
         "commerce.operation.run",
         "operations.brief.read",
-        "operations.brief.run"
+        "operations.brief.run",
+        "workbench.read",
+        "workbench.edit",
+        "workbench.run"
       ],
       "deny": []
     },
@@ -160,7 +179,10 @@
         "commerce.operation.manage",
         "operations.brief.read",
         "operations.brief.run",
-        "operations.brief.send"
+        "operations.brief.send",
+        "workbench.read",
+        "workbench.edit",
+        "workbench.run"
       ],
       "deny": []
     },
@@ -170,7 +192,8 @@
         "project.read",
         "project.source.read",
         "commerce.data.read",
-        "operations.brief.read"
+        "operations.brief.read",
+        "workbench.read"
       ],
       "deny": []
     },
@@ -180,7 +203,8 @@
         "project.read",
         "project.source.read",
         "commerce.data.read",
-        "operations.brief.read"
+        "operations.brief.read",
+        "workbench.read"
       ],
       "deny": []
     }

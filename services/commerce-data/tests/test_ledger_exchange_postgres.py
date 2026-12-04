@@ -922,7 +922,7 @@ def test_full_1000_spec_180_day_demo_imports_and_queries_on_real_pg_without_repl
     empty,
 ):
     from shopgate_commerce_data.ledger.datasets import DatasetPlan, create_dataset
-    from shopgate_commerce_data.ledger.demo import DemoPlan, demo_files, generate_demo
+    from shopgate_commerce_data.ledger.demo import DemoPlan, prepare_demo_files
     from shopgate_commerce_data.ledger.scope import DirectoryScope
 
     original, app_url, _ = empty
@@ -940,10 +940,10 @@ def test_full_1000_spec_180_day_demo_imports_and_queries_on_real_pg_without_repl
             demo_allowed=True,
         )
     scope = replace(original, dataset_id="demo-ledger")
-    generated = generate_demo(DemoPlan(start_date="2026-01-01"))
+    files, manifest = prepare_demo_files(DemoPlan(start_date="2026-01-01"))
     with psycopg.connect(app_url, autocommit=True) as connection:
         # Exercise the same full-source trial calculation used by durable jobs.
-        preview = preview_import(connection, scope, demo_files(generated), include_impact=True)
+        preview = preview_import(connection, scope, files, include_impact=True)
         assert preview["state"] == "preview", preview["errors"]
         assert preview["impact"]["before"]["metrics"]["order_count"] == 0
         assert preview["impact"]["after"]["metrics"]["order_count"] == 11339
@@ -959,7 +959,7 @@ def test_full_1000_spec_180_day_demo_imports_and_queries_on_real_pg_without_repl
         # ANALYZE or retry is allowed between confirmation and this first read.
         connection.execute("SET statement_timeout='15000'")
         full_period = Query(
-            start=generated["manifest"]["start_date"], end=generated["manifest"]["end_date"]
+            start=manifest["start_date"], end=manifest["end_date"]
         )
         metrics = query_ledger(connection, scope, full_period)["summary"]["metrics"]
         # 12000 ordinals minus multiples of29 or47 (including0), overlap counted once.
@@ -969,7 +969,7 @@ def test_full_1000_spec_180_day_demo_imports_and_queries_on_real_pg_without_repl
             metrics["accounted_revenue"] is not None and Decimal(metrics["accounted_revenue"]) > 0
         )
         recent = query_ledger(connection, scope, Query())
-        assert recent["range"]["end"] == generated["manifest"]["end_date"]
+        assert recent["range"]["end"] == manifest["end_date"]
         assert recent["range"]["start"] == "2026-05-31"
         assert 0 < recent["summary"]["metrics"]["order_count"] < 11339
         with connection.transaction():

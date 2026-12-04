@@ -1,0 +1,109 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useSearchParams } from 'next/navigation';
+import {
+  Activity,
+  ClipboardCheck,
+  FolderOpen,
+  MessagesSquare,
+  ArrowLeft,
+  Blocks,
+  BookOpen,
+  Bot,
+  CalendarClock,
+  ChartNoAxesCombined,
+  ChevronRight,
+  Layers3,
+  Workflow,
+} from 'lucide-react';
+import { type ReactNode } from 'react';
+import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { AuthUserMenu } from '@/components/auth/AuthUserMenu';
+import { workbenchHref, workbenchSections } from '@/lib/workbench/navigation';
+
+const icons = {
+  '/workbench': Layers3,
+  '/workbench/chat': MessagesSquare,
+  '/workbench/flows': Workflow,
+  '/workbench/projects': FolderOpen,
+  '/workbench/boards': ChartNoAxesCombined,
+  '/workbench/agents': Bot,
+  '/workbench/automation': CalendarClock,
+  '/workbench/connections': Blocks,
+  '/workbench/library': BookOpen,
+  '/workbench/evaluations': ClipboardCheck,
+  '/workbench/activity': Activity,
+};
+export function WorkbenchShell({ children }: { children: ReactNode }) {
+  const path = usePathname() ?? '/workbench';
+  const workspace = useSearchParams()?.get('workspace_id') ?? null;
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <header className="border-b bg-card">
+        <div className="mx-auto flex max-w-[100rem] items-center justify-between gap-3 px-4 py-3.5 md:px-8">
+          <div className="flex items-center gap-2.5">
+            <Link href="/" className="flex items-center gap-2 font-semibold">
+              <span className="rounded-lg bg-primary p-1.5 text-primary-foreground">
+                <Layers3 size={20} />
+              </span>
+              Shop Gate
+            </Link>
+            <ChevronRight size={15} className="text-muted-foreground" aria-hidden />
+            <Link href={workbenchHref('/workbench', workspace)} className="text-sm font-medium">
+              Agent 工作台
+            </Link>
+          </div>
+          <div className="flex items-center gap-2">
+            <ThemeToggle compact />
+            <AuthUserMenu variant="header" />
+          </div>
+        </div>
+      </header>
+      <div className="mx-auto flex max-w-[100rem] flex-col lg:flex-row">
+        <aside className="shrink-0 border-b bg-card/50 lg:min-h-[calc(100vh-60px)] lg:w-52 lg:border-b-0 lg:border-r">
+          <nav
+            aria-label="Agent 工作台导航"
+            className="flex gap-1 overflow-x-auto px-3 py-2 lg:block lg:space-y-1 lg:px-4 lg:py-6"
+          >
+            {workbenchSections.map((entry, i) => {
+              const Icon = icons[entry.path];
+              const active = path === entry.path || (i > 0 && path.startsWith(entry.path + '/'));
+              return (
+                <div key={entry.path}>
+                  {(i === 0 || workbenchSections[i - 1].group !== entry.group) && (
+                    <p className="mb-2 mt-5 hidden px-3 text-xs font-medium text-muted-foreground first:mt-0 lg:block">
+                      {entry.group}
+                    </p>
+                  )}
+                  <Link
+                    prefetch={false}
+                    href={workbenchHref(entry.path, workspace)}
+                    aria-current={active ? 'page' : undefined}
+                    className={
+                      'flex items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm focus-visible:outline-primary ' +
+                      (active
+                        ? 'bg-primary/10 font-semibold text-primary'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground')
+                    }
+                  >
+                    <Icon size={17} aria-hidden />
+                    {entry.label}
+                  </Link>
+                </div>
+              );
+            })}
+          </nav>
+          <Link
+            href="/"
+            className="mx-7 mt-5 hidden items-center gap-2 text-sm text-muted-foreground hover:text-foreground lg:flex"
+          >
+            <ArrowLeft size={14} />
+            经营工作台
+          </Link>
+        </aside>
+        <div className="min-w-0 flex-1 px-4 py-6 md:px-8 lg:px-10 lg:py-9">{children}</div>
+      </div>
+    </div>
+  );
+}

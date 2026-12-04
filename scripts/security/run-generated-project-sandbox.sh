@@ -79,9 +79,17 @@ bind_device() {
   mount -o remount,bind,rw,nosuid,noexec "$target"
 }
 
+# Ubuntu places the ARM interpreter directly under /lib (merged into /usr/lib).
+# Mount only the native multiarch runtime, then expose the interpreter at its ELF path.
+native_libs=/usr/lib/x86_64-linux-gnu
+if [[ "$(uname -m)" == aarch64 ]]; then
+  native_libs=/usr/lib/aarch64-linux-gnu
+  bind_read_only /usr/lib/ld-linux-aarch64.so.1
+fi
+
 for system_path in \
   /usr/bin \
-  /usr/lib/x86_64-linux-gnu \
+  "$native_libs" \
   /usr/lib/locale \
   /usr/lib/ssl \
   /usr/lib64 \

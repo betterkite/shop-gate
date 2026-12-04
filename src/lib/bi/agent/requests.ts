@@ -16,7 +16,7 @@ const notFound = () => new BiAgentProblem('BI_AGENT_NOT_FOUND', 404, '对话不�
 const conflict = () => new BiAgentProblem('BI_AGENT_CONFLICT', 409, '对话或请求内容已变化，请刷新后重试。');
 const runSelect = { id: true, status: true, version: true, createdAt: true,
   finishedAt: true, cancelRequestedAt: true, errorCode: true } as const;
-const requestSelect = { id: true, instruction: true, model: true, datasetVersion: true,
+const requestSelect = { id: true, idempotencyKey: true, instruction: true, model: true, datasetVersion: true,
   pageScope: true, evidenceSelection: true, createdAt: true, runs: { select: runSelect, orderBy: { createdAt: 'desc' as const } } } as const;
 
 type Dependencies = {

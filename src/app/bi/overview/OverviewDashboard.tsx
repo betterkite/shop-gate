@@ -126,7 +126,7 @@ export function OverviewDashboard({ section = 'overview', assistantOnly = false,
       </>}
     </div>
     {location.filterKind && <ReferencePicker workspaceId={workspaceId} dataset={dataset} location={location} navigate={go} restoreFocus={restoreFocus} />}
-    <BiAssistant section={section} canManage={canManage} onDraftSaved={(kind) => { setNotice(kind === 'cost' ? '成本维护已完成。' : kind === 'mapping' ? '规格对应关系已保存。' : '目标已保存。'); onCommitted(); }} workspaceId={workspaceId} dataset={dataset} location={location} navigate={navigate} resolvedRange={data?.range ?? null} />
+    <BiAssistant key={JSON.stringify([workspaceId, dataset.dataset_id, section, location.conversationId])} section={section} canManage={canManage} onDraftSaved={(kind) => { setNotice(kind === 'cost' ? '成本维护已完成。' : kind === 'mapping' ? '规格对应关系已保存。' : '目标已保存。'); onCommitted(); }} workspaceId={workspaceId} dataset={dataset} location={location} navigate={navigate} resolvedRange={data?.range ?? null} />
     {data && location.qualityKey && <QualityEvidence workspaceId={workspaceId} dataset={dataset} location={location} overview={data} navigate={go} restoreFocus={restoreFocus} />}
     {data && location.sourceKind && <SourceRecords workspaceId={workspaceId} dataset={dataset} location={location} range={data.range} navigate={go} restoreFocus={restoreFocus} />}
     {data && location.detailDimension && <OverviewSources workspaceId={workspaceId} dataset={dataset} location={location} range={data.range} navigate={go} restoreFocus={restoreFocus} />}

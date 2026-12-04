@@ -168,6 +168,11 @@ describe.skipIf(!databaseUrl)('BI engine and worker execution (real PostgreSQL; 
     ['A07', 'channels', 'store', '继续看这个销售平台的所有店铺', 'table'],
     ['A08', 'channels', 'store', '想看地图，如没有地理位置就用表格列出各店净销售', 'table'],
     ['A10', 'stores', 'store', '按净销售列出全部店铺排名，包含后续页', 'table'],
+    ['P3-products', 'products', 'product', '列出各商品的净销售额', 'table'],
+    ['P3-profit', 'profit', 'overall', '当前期间有多少净销售额可以用于核对利润？', ''],
+    ['P3-refunds', 'refunds', 'day', '按日查看扣除退款后的净销售额', 'line'],
+    ['P3-costs', 'costs', 'sku', '分规格查看净销售额，再核对成本', 'table'],
+    ['P3-reports', 'reports', 'overall', '核对报表期间的净销售额', ''],
   ] as const)('%s routes a scoped question to source-backed output', async (id, module, dimension, instruction, view) => {
     const pageScope = biAgentPageScopeSchema.parse({ ...scope, module,
       channel_ids: module === 'channels' ? ['pdd'] : [] });

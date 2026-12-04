@@ -179,6 +179,24 @@ class Query:
         if self.start and self.end and self.start > self.end:
             raise ValueError("开始日期不能晚于结束日期。")
 
+    def applied_filters(self) -> dict:
+        """Selection used for this read; dates and refund basis are in range."""
+        selection = {}
+        for name in ("channel_ids", "store_ids", "product_ids", "sku_ids", "listing_ids"):
+            values = getattr(self, name)
+            if values:
+                selection[name] = sorted(set(values))
+        for name in ("category", "refund_type", "refund_reason_id", "group_condition",
+                     "condition_grain", "condition_start", "condition_end"):
+            value = getattr(self, name)
+            if value is not None:
+                selection[name] = value
+        for name in ("search", "refund_search"):
+            value = getattr(self, name)
+            if value:
+                selection[name] = value
+        return selection
+
     def cache_key(self, scope: LedgerScope) -> str:
         self.validate()
         encoded = json.dumps(
@@ -915,6 +933,7 @@ class LedgerReadSnapshot:
             "algorithm_version": ALGORITHM_VERSION,
             "cache_key": query.cache_key(scope),
             "range": selected_range,
+            "applied_filters": query.applied_filters(),
             "data_cutoff": cutoff,
             "summary": aggregate(summary_events, query, include_fees=profit),
             "notes": [

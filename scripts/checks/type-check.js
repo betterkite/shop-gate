@@ -1,19 +1,17 @@
 #!/usr/bin/env node
 
 const { spawn } = require('child_process');
-const os = require('os');
+const { compilerNodeOptions } = require('../shared/build-memory');
 const path = require('path');
 const { withNextArtifactLock } = require('../shared/next-artifact-lock');
 
 const rootDir = path.join(__dirname, '..', '..');
-const isWindows = os.platform() === 'win32';
 
 function run(command, args, env = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(process.execPath, [require.resolve(command), ...args], {
       cwd: rootDir,
       stdio: 'inherit',
-      shell: isWindows,
       env: {
         ...process.env,
         ...env,
@@ -33,11 +31,13 @@ function run(command, args, env = {}) {
 
 async function main() {
   await withNextArtifactLock(rootDir, 'type-check', async () => {
-    await run('npx', ['next', 'typegen']);
+    await run('next/dist/bin/next', ['typegen']);
     // Next dev owns .next/dev/types and may rewrite those files while tsc is
     // reading them. Typegen emits the stable route contract under .next/types,
     // so the deterministic check deliberately excludes the live dev tree.
-    await run('npx', ['tsc', '--noEmit', '--project', 'tsconfig.typecheck.json']);
+    await run('typescript/bin/tsc', ['--noEmit', '--project', 'tsconfig.typecheck.json'], {
+      NODE_OPTIONS: compilerNodeOptions(process.env.NODE_OPTIONS, 4096),
+    });
   });
 }
 

@@ -25,9 +25,11 @@ globalThis.fetch = async (input, init) => {
   const { normalizedQuery } = JSON.parse(body.messages.findLast(message => message.role === 'user').content);
   const item = suite.cases.find(row => row.question.normalize('NFKC') === normalizedQuery);
   assert.ok(item, 'Expected an unmodified release question');
+  const needs = { daily_brief: ['daily_summary'], catalog_structure: ['category_sales'],
+    traffic_funnel: ['daily_traffic'], price_inventory: ['inventory_health'] };
   const args = {
     targetCandidates: [], timeRange: null, analysisFocusId: focusByCapability[item.capabilityId],
-    outputIntent: 'dashboard', answerOnlyEvidence: null, broadUniverse: false,
+    displayNeeds: needs[item.capabilityId], outputIntent: 'dashboard', answerOnlyEvidence: null, broadUniverse: false,
     broadUniverseEvidence: null, confidence: 0.95,
   };
   const call = { index: 0, id: 'handoff-parser', type: 'function', function: { name, arguments: JSON.stringify(args) } };

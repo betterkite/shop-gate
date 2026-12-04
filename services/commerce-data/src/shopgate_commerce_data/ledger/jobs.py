@@ -24,7 +24,7 @@ from shopgate_commerce_data.ledger.csv_contract import (
     CsvFile,
 )
 from shopgate_commerce_data.ledger.datasets import require_idle
-from shopgate_commerce_data.ledger.demo import DemoPlan, demo_files, generate_demo
+from shopgate_commerce_data.ledger.demo import DemoPlan, prepare_demo_files
 from shopgate_commerce_data.ledger.exchange import (
     confirm_import,
     download_errors,
@@ -480,10 +480,9 @@ def execute_job(connection, job, worker_id, authorize, secret, *, demo_allowed=F
                         or scope.version != 1
                     ):
                         raise OperationConflict("只允许为空演示集准备源事实，不能重置原数据。")
-                generated = generate_demo(
+                files, manifest = prepare_demo_files(
                     DemoPlan(**{k: v for k, v in parameters.items() if k != "confirmed_by_user"})
                 )
-                files = demo_files(generated)
             else:
                 with connection.transaction():
                     content = rows(
@@ -501,7 +500,7 @@ def execute_job(connection, job, worker_id, authorize, secret, *, demo_allowed=F
 
             def completed(conn, result):
                 final = (
-                    {**result, "manifest": generated["manifest"]}
+                    {**result, "manifest": manifest}
                     if job["kind"] == "prepare_demo"
                     else result
                 )

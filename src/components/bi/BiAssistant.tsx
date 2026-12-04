@@ -1,6 +1,6 @@
 'use client';
 import { isEntityDimension, type EvidenceSelection } from '@/lib/bi/agent/selection-contracts';
-import { BiDefinitionEvidence, BiEvidenceTable } from './BiAssistantEvidence';
+import { BiDefinitionEvidence, BiEvidenceScope, BiEvidenceTable } from './BiAssistantEvidence';
 import React, { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { Button } from '@/components/ui/button';
@@ -8,7 +8,8 @@ import { BI_PANEL, BI_SELECT, BiNotice, BiPagination } from './BiPrimitives';
 import { type Dataset } from '@/lib/bi/data-contracts';
 import { overviewQuery, type Overview, type OverviewLocation } from '@/lib/bi/overview-contracts';
 import { biAgentSubmissionSchema, type BiAgentSubmission } from '@/lib/bi/agent/contracts';
-import { type BiAgentAnswerContent } from '@/lib/bi/agent/result-contracts';
+import { forgetPending, pendingKey, readPending, rememberBiSubmission, type PendingBiSubmission } from '@/lib/bi/agent/pending-submission';
+import { BI_READ_LABELS } from '@/lib/bi/agent/browser';
 import { BiAnswerMarkdown } from './BiAnswerMarkdown';
 import { MappingEditor } from './MappingEditor';
 import { TargetEditor } from '@/app/bi/overview/TargetEditor';
@@ -19,6 +20,9 @@ import {Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription} from '@/
 import type { BiAgentPageScope } from '@/lib/bi/agent/contracts';
 import type { CostDraft, TargetDraft, MappingDraft } from '@/lib/bi/agent/result-contracts';
 import { BiAssistantChart } from './BiAssistantChart';
+import Link from 'next/link';
+import { BiAssistantSaveCard } from './BiAssistantSaveCard';
+import { boardsHref, dimensionNames } from '@/lib/workbench/boards/contracts';
 import { findAssistantView, updateAssistantView, type AssistantViewState } from '@/lib/bi/agent/view-location';
 import { AgentRequestError, ACTIVE_AGENT_STATUSES, AGENT_STATUS_LABELS, agentAcceptedSchema, agentAnswerSchema,
   agentAvailabilitySchema, agentConversationsSchema, agentQuestionsSchema, agentResultSchema, readAgent } from '@/lib/bi/agent/browser';
@@ -42,6 +46,9 @@ export function BiAssistant({ section = 'overview', workspaceId, dataset, locati
   const [intent, setIntent] = useState<BiAgentSubmission | null>(null), [sending, setSending] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [proposal, setProposal] = useState<{ draft: TargetDraft | MappingDraft | CostDraft; source: BiAgentPageScope; version: number; conversation: string } | null>(null);
+  const storageKey = pendingKey(workspaceId, dataset.dataset_id);
+  const [pending, setPending] = useState<PendingBiSubmission | null>(null);
+  useEffect(() => { setPending(readPending(storageKey)); }, [storageKey, location.conversationId]);
   const proposalOpener = useRef<HTMLButtonElement | null>(null);
   const alive = useRef(true), sendingLock = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -75,30 +82,47 @@ export function BiAssistant({ section = 'overview', workspaceId, dataset, locati
           conversation_id: conversationId, page: String(questionPage) }, agentQuestionsSchema, { signal: controller.signal });
         if (data.conversation.id !== conversationId || data.conversation.scope.workspaceId !== workspaceId
             || data.conversation.scope.datasetId !== dataset.dataset_id) throw new Error('此对话属于其他数据范围，请选择当前数据集的对话。');
-        if (!controller.signal.aborted) { setHistory(data); setHistoryError(''); }
-      } catch (e) { if (!controller.signal.aborted) { setHistory(null); setHistoryError(message(e)); } }
+        if (!controller.signal.aborted) {
+          setHistory(data); setHistoryError('');
+          const saved = readPending(storageKey);
+          if (saved && data.rows.some(row => row.idempotencyKey === saved.key)) {
+            forgetPending(storageKey, saved.key); setPending(null);
+          }
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          if (!(e instanceof TypeError) && !(e instanceof AgentRequestError && e.status >= 500)) setHistory(null);
+          setHistoryError(message(e));
+        }
+      }
       finally { busy = false; }
     };
     void load(); const timer = window.setInterval(() => { void load(); }, 2500);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [workspaceId, dataset.dataset_id, conversationId, questionPage, refresh]);
+  }, [workspaceId, dataset.dataset_id, conversationId, questionPage, refresh, storageKey]);
   async function send() {
     if (sendingLock.current || (!intent && !resolvedRange)) return; sendingLock.current = true; setSending(true); setError('');
+    let attempt = intent;
     try {
-      const submission = intent ?? biAgentSubmissionSchema.parse({ workspace_id: workspaceId, dataset_id: dataset.dataset_id,
+      const submission = intent ?? await rememberBiSubmission(biAgentSubmissionSchema.parse({ workspace_id: workspaceId, dataset_id: dataset.dataset_id,
         dataset_version: dataset.version, conversation_id: conversationId ?? crypto.randomUUID(),
         expected_conversation_version: history?.conversation.version ?? 0, idempotency_key: crypto.randomUUID(),
         instruction: text, model, ...(location.selection ? { selection: location.selection } : {}), page_scope: { module: section, ...overviewQuery({ ...location, start: resolvedRange?.start ?? undefined, end: resolvedRange?.end ?? undefined }), ...(section === 'reports' && {report: {report_type:location.reportType ?? 'daily',
-          search:location.reportSearch ?? '', sort:location.reportSort ?? null, columns:reportOptions(location).columns, descending:location.reportDescending ?? true}}), ...(section === "costs" && location.historySku ? {sku_ids:[location.historySku]} : {}) } });
-      setIntent(submission);
+          search:location.reportSearch ?? '', sort:location.reportSort ?? null, columns:reportOptions(location).columns, descending:location.reportDescending ?? true}}), ...(section === "costs" && location.historySku ? {sku_ids:[location.historySku]} : {}) } }), conversationId ?? undefined);
+      attempt = submission; setIntent(submission);
+      setPending(readPending(storageKey));
       const accepted = await readAgent({}, agentAcceptedSchema, { method: 'POST', body: JSON.stringify({ action: 'submit', question: submission }) });
       if (!alive.current) return;
       if (accepted.conversation_id !== submission.conversation_id) throw new Error('提交结果的对话不一致，请使用原问题重试。');
+      forgetPending(storageKey, submission.idempotency_key); setPending(null);
       setIntent(null); setText(''); setRefresh((n) => n + 1);
       navigate({ selection: undefined, conversationId: accepted.conversation_id, questionPage: Math.max(1, Math.ceil(accepted.conversation_version / 20)) });
     } catch (e) {
       if (!alive.current) return;
-      if (e instanceof AgentRequestError && ((e.status >= 400 && e.status < 500) || e.code === 'BI_AGENT_MODEL_UNAVAILABLE')) setIntent(null);
+      if (e instanceof AgentRequestError && ((e.status >= 400 && e.status < 500) || e.code === 'BI_AGENT_MODEL_UNAVAILABLE')) {
+        if (attempt) forgetPending(storageKey, attempt.idempotency_key);
+        setPending(null); setIntent(null);
+      }
       setError(message(e));
     }
     finally { sendingLock.current = false; if (alive.current) setSending(false); }
@@ -133,7 +157,8 @@ export function BiAssistant({ section = 'overview', workspaceId, dataset, locati
   return <section className={`${BI_PANEL} border-primary/25`} aria-label="经营助手">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-xl font-semibold">经营助手</h3>
       <p className="mt-2 text-sm text-muted-foreground">围绕当前数据提问，答案附上可查看的依据。对话仅自己可见。</p></div>
-      <Button variant="outline" onClick={() => { setError(''); setRefresh((n) => n + 1); }}>刷新助手状态</Button></div>
+      <div className="flex flex-wrap gap-2"><Button variant="outline" asChild><Link href={boardsHref(workspaceId)}>经营看板</Link></Button>
+      <Button variant="outline" onClick={() => { setError(''); setRefresh((n) => n + 1); }}>刷新助手状态</Button></div></div>
     <details className="mt-4 rounded-xl border border-border p-3"><summary className="cursor-pointer text-sm">查看历史对话</summary>
       <ul className="mt-3 space-y-2">{directory?.rows.map((row) => <li key={row.id}><button disabled={sending || Boolean(intent)}
         className={`w-full rounded-lg border p-3 text-left text-sm ${row.id === conversationId ? 'border-primary bg-primary/5' : 'border-border'}`}
@@ -143,6 +168,10 @@ export function BiAssistant({ section = 'overview', workspaceId, dataset, locati
     </details>
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-medium">{history?.conversation.title ?? '新对话'}</p>
       <Button size="sm" variant="outline" disabled={sending || Boolean(intent)} onClick={() => { setText(''); navigate({ conversationId: undefined, questionPage: 1 }); }}>开始新对话</Button></div>
+    {pending && !intent && !conversationId && <p className="mt-3 text-sm">上次提交后还没有收到确认。
+      <Button type="button" variant="link" size="sm" onClick={() => navigate({ conversationId: pending.conversation,
+        questionPage: Math.floor(pending.version / 20) + 1 })}>找回上次分析</Button>
+      也可以输入相同问题重试。</p>}
     {historyError && <div className="mt-3"><BiNotice error>{historyError}</BiNotice></div>}
     {conversationId && !history && !historyError && <p role="status" className="mt-4 text-sm">正在读取对话…</p>}
     <div className="mt-4 space-y-5">{history?.rows.map((q) => <article key={q.id} className="min-w-0 rounded-xl border border-border p-4">
@@ -152,7 +181,7 @@ export function BiAssistant({ section = 'overview', workspaceId, dataset, locati
       {q.runs.map((r) => <div className="mt-3" key={r.id}>
         <div className="flex items-center gap-3 text-sm text-muted-foreground"><span role="status">{AGENT_STATUS_LABELS[r.status] ?? '正在确认分析状态'}</span>
           {ACTIVE_AGENT_STATUSES.includes(r.status) && <Button size="sm" variant="outline" disabled={Boolean(r.cancelRequestedAt)} onClick={() => { void cancel(r.id); }}>{r.cancelRequestedAt ? '正在取消' : '取消分析'}</Button>}</div>
-        {r.status === 'completed' && <AssistantAnswer workspaceId={workspaceId} datasetId={dataset.dataset_id} version={q.datasetVersion} runId={r.id}
+        {r.status === 'completed' && <AssistantAnswer workspaceId={workspaceId} datasetId={dataset.dataset_id} version={q.datasetVersion} runId={r.id} questionTitle={q.instruction}
           bookmark={section === 'reports' && conversationId && q.pageScope.module === 'reports' ? <ReportBookmark workspaceId={workspaceId}
             datasetId={dataset.dataset_id} version={dataset.version} page={q.pageScope} conversationId={conversationId}
             runId={r.id} title={q.instruction} onSaved={id=>navigate({savedTopic:id})} /> : undefined}
@@ -196,31 +225,38 @@ export function BiAssistant({ section = 'overview', workspaceId, dataset, locati
   </section>;
 }
 
-export function AssistantAnswer({ bookmark, workspaceId, datasetId, version, runId, onFollowUp, onDraft, viewStates, changeView, ...selection }: SelectionControls & {
-  workspaceId: string; datasetId: string; version: number; runId: string; bookmark?: React.ReactNode; onFollowUp?: (value: string) => void;
+export function AssistantAnswer({ bookmark, questionTitle, workspaceId, datasetId, version, runId, onFollowUp, onDraft, viewStates, changeView, ...selection }: SelectionControls & {
+  workspaceId: string; datasetId: string; version: number; runId: string; bookmark?: React.ReactNode; questionTitle?: string; onFollowUp?: (value: string) => void;
   onDraft?: (draft: TargetDraft | MappingDraft | CostDraft, button: HTMLButtonElement) => void;
   viewStates?: AssistantViewState[]; changeView: (next: AssistantViewState) => void;
 }) {
-  const [answer, setAnswer] = useState<BiAgentAnswerContent | null>(null), [error, setError] = useState('');
-  const [definitions, setDefinitions] = useState<z.infer<typeof agentAnswerSchema>['definitions']>(null);
+  const [record, setRecord] = useState<z.infer<typeof agentAnswerSchema> | null>(null), [error, setError] = useState('');
+  const answer = record?.answer, definitions = record?.definitions;
   useEffect(() => {
     const controller = new AbortController();
     readAgent({ action: 'answer', workspace_id: workspaceId, run_id: runId }, agentAnswerSchema, { signal: controller.signal })
-      .then((data) => { if (data.dataset_version !== version || !data.answer) throw new Error('答案版本不一致，请刷新对话。'); if (!controller.signal.aborted) { setAnswer(data.answer); setDefinitions(data.definitions); } })
+      .then((data) => { if (data.dataset_id !== datasetId || data.dataset_version !== version || !data.answer) throw new Error('答案的数据集或版本已变化，请刷新对话。'); if (!controller.signal.aborted) setRecord(data); })
       .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
     return () => controller.abort();
-  }, [workspaceId, version, runId]);
+  }, [workspaceId, datasetId, version, runId]);
   if (error) return <BiNotice error>{error}</BiNotice>;
   if (!answer) return <p className="mt-3 text-sm">正在读取答案…</p>;
   const draft = answer.cost_draft ?? answer.mapping_draft ?? answer.target_draft;
   const definition = findAssistantView(viewStates, { kind: 'definition', run: runId, open: false });
   return <div className="mt-4 space-y-4"><BiAnswerMarkdown text={answer.text} />
+    {record?.method && <details className="rounded-lg border border-border p-3 text-sm"><summary className="cursor-pointer">查看本次分析方法</summary>
+      <p className="mt-2 font-medium">{record.method.title} · 版本 {record.method.version}</p>
+      <p className="mt-1">{record.method.guidance}</p>
+      {record.reads?.length ? <p className="mt-2 text-muted-foreground">本轮已执行：{record.reads.map(name => BI_READ_LABELS[name]).join('、')}。</p> : null}
+    </details>}
     {draft && (onDraft ? <Button variant="outline" onClick={(event) => onDraft(draft, event.currentTarget)}>
       {'action' in draft ? '核对成本维护草案' : 'listing_id' in draft ? '核对商品规格换算草案' : '核对月度目标草案'}</Button>
       : <p className="text-sm text-muted-foreground">这份草案仅供查看。操作需要当前数据版本和维护权限。</p>)}
     {definitions && <BiDefinitionEvidence evidence={definitions} open={definition.open} onOpenChange={(open) => changeView({ ...definition, open })} />}
     {answer.views.filter((view) => view.kind !== 'table').map((view, i) => <BiAssistantChart key={`${view.result_id}:${view.metric}:${i}`} workspaceId={workspaceId} datasetId={datasetId} version={version} runId={runId} view={view} page={findAssistantView(viewStates, { kind: 'chart', run: runId, result: view.result_id, metric: view.metric, page: 1 }).page} onPageChange={(page) => changeView({ kind: 'chart', run: runId, result: view.result_id, metric: view.metric, page })} />)}
     {answer.evidence_ids.map((id, i) => <AssistantEvidence key={id} {...selection} workspaceId={workspaceId} datasetId={datasetId} version={version} runId={runId} resultId={id} number={i + 1} state={findAssistantView(viewStates, { kind: 'evidence', run: runId, result: id, page: 1, open: false })} changeView={changeView} />)}
+    {answer.evidence_ids.length > 0 && <BiAssistantSaveCard key={runId} workspaceId={workspaceId} datasetId={datasetId}
+      version={version} runId={runId} evidenceIds={answer.evidence_ids} initialTitle={questionTitle ?? '经营分析'} />}
     {answer.evidence_ids.length > 0 && bookmark}
     {onFollowUp && answer.follow_up.length > 0 && <div className="flex flex-wrap gap-2">{answer.follow_up.map((value) => <Button key={value} size="sm" variant="outline" className="h-auto whitespace-normal text-left" onClick={() => onFollowUp(value)}>{value}</Button>)}</div>}
   </div>;
@@ -249,7 +285,9 @@ function AssistantEvidence({ workspaceId, datasetId, version, runId, resultId, n
   return <details className="min-w-0 rounded-lg border border-border p-3" open={open}><summary onClick={(event) => { event.preventDefault(); changeView({ ...state, open: !open }); }} className="cursor-pointer text-sm font-medium">查看依据 {number}{data ? ` · 共 ${data.total} 项` : ''}</summary>
     <div ref={body} style={{ minHeight: bodyHeight }} aria-busy={open && !data && !error}>
     {error && <BiNotice error>{error}</BiNotice>}{!data && !error && <p className="mt-3 text-sm">正在读取依据…</p>}
-    {data && <><p className="mt-3 text-xs text-muted-foreground">版本 {version} · {data.metadata.range.start ?? '无日期'} 至 {data.metadata.range.end ?? '无日期'} · {data.metadata.range.refund_basis === 'payment' ? '按原付款日期统计退款' : '按退款发生日期统计退款'}。保留提问时的查询结果。</p>
+    {data && <><BiEvidenceScope data={data} />
+      <div className="mt-3"><BiAssistantSaveCard key={resultId} workspaceId={workspaceId} datasetId={datasetId} version={version}
+        runId={runId} evidenceIds={[resultId]} initialTitle={dimensionNames[data.query.dimension] + '分析依据'} /></div>
       <BiEvidenceTable data={data} selected={selected?.result_id === resultId ? selected.positions : []}
         onToggle={onToggle && isEntityDimension(data.query.dimension) && data.page === page
           ? (position) => onToggle(resultId, position) : undefined} />

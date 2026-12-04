@@ -1333,6 +1333,7 @@ def test_read_only_cost_simulation_uses_standard_units_and_original_refund_recov
     q = Query(start="2026-07-01", end="2026-07-01", store_ids=("001",))
     with psycopg.connect(context[1], autocommit=True) as conn:
         first = simulate_cost(conn, reader, q, "001", "3")
+        assert first["applied_filters"] == {"sku_ids": ["001"], "store_ids": ["001"]}
         assert first["affected_orders"] == 1
         assert first["before"]["standard_quantity"] == "4.0000"
         assert (
@@ -1432,6 +1433,9 @@ def test_report_csv_matches_full_scope_and_personal_view_revision(context):
             assert table["total"] > 0 and len(parsed) == table["total"] + 1
             assert parsed[0] == [table["labels"][key] for key in table["columns"]]
             evidence = run_report(conn, scope, report, evidence=True)
+            assert evidence["applied_filters"] == report.query.applied_filters()
+            assert evidence["report_type"] == report.report_type
+            assert evidence["report_search"] == report.search
             assert evidence["total"] == table["total"]
             assert evidence["rows"][0]["key"] == table["rows"][0]["id"]
             if kind == "orders":

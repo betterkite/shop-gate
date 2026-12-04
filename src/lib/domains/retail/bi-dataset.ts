@@ -39,12 +39,14 @@ function ratio(numerator: number, denominator: number): number {
   return denominator > 0 ? round(numerator / denominator, 6) : 0;
 }
 
-function riskLevel(item: RetailBiRecord): '高' | '中' | '低' {
+function riskLevel(item: RetailBiRecord): '高' | '中' | '低' | '待核对' {
+  if (item.sold == null) return '待核对';
+  if (item.stock && item.sold === 0) return '高';
   const ratioValue = number(item.sell_through_ratio);
   const views = number(item.views);
   const conversion = number(item.buy_conversion);
   if (ratioValue >= 30 || (views >= 500 && conversion < 0.002)) return '高';
-  if (ratioValue >= 10 || conversion < 0.005) return '中';
+  if (ratioValue >= 10 || (views > 0 && conversion < 0.005)) return '中';
   return '低';
 }
 
@@ -162,13 +164,20 @@ export function buildRetailBiOverview(params: {
       ...item,
       risk_level: riskLevel(item),
       inventory_value: round(number(item.stock) * number(item.price), 2),
-      diagnosis: number(item.views) > 0 && number(item.buy_conversion) < overallConversion
+      diagnosis: item.sold == null ? '期间缺少商品行为记录，无法判断销量和库存可售天数'
+          : number(item.views) > 0 && number(item.buy_conversion) < overallConversion
           ? '浏览较多但购买偏少，建议检查商品页和价格'
           : number(item.sold) === 0
           ? '当前窗口没有购买，建议检查商品曝光、价格和库存'
           : '继续关注库存周转和补货节奏',
     }))
-    .sort((left, right) => number(right['sell_through_ratio']) - number(left['sell_through_ratio']))
+    .sort((left, right) => {
+      const a = left.sell_through_ratio, b = right.sell_through_ratio;
+      if (a == null && b == null) return Number(left.sold == null) - Number(right.sold == null);
+      if (a == null) return 1;
+      if (b == null) return -1;
+      return number(b) - number(a);
+    })
     .slice(0, 10);
 
   const priceBands = [

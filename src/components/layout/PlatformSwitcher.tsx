@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils"
 
 const PRODUCTS = [
   { href: "/", label: "经营工作台", description: "发起零售分析并管理工作空间", icon: Home, group: "research" },
+  { href: "/workbench", label: "Agent 工作台", description: "与助手对话、设计协作流程并安排交付", icon: BrainCircuit, group: "research" },
   { href: "/bi/overview", label: "经营总览", description: "订单账本、经营趋势、平台贡献与月度目标", icon: BarChart3, group: "research" },
   { href: "/bi/products", label: "商品分析", description: "商品、规格和跨店铺经营表现", icon: BarChart3, group: "research" },
   { href: "/bi/reports", label: "报表中心", description: "经营报表、已保存专题和明细导出", icon: FileChartColumn, group: "research" },

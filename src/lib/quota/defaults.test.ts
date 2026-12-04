@@ -52,8 +52,13 @@ function migrationPermissionGrants(profileId: string): string[] {
   if (arrayOffset < 0 || arrayEnd < 0) {
     throw new Error(`Migration grant array is malformed for ${profileId}.`);
   }
+  const workbenchSql = readFileSync(path.join(process.cwd(),
+    'prisma/migrations/20261204011100_workbench_builtin_permissions/migration.sql'), 'utf8');
+  const profileKey = profileId.replace('permission_profile_', '').replaceAll('_', '-');
+  const added = [...workbenchSql.matchAll(/\('([^']+)', '(workbench\.[a-z]+)'\)/g)]
+    .filter(match => match[1] === profileKey).map(match => match[2]);
   return [...migrationSql.slice(arrayOffset, arrayEnd).matchAll(/'([^']+)'/g)]
-    .map((match) => RETAIL_IDENTIFIER_RENAMES[match[1]] ?? match[1]);
+    .map((match) => RETAIL_IDENTIFIER_RENAMES[match[1]] ?? match[1]).concat(added);
 }
 
 function migrationQuotaRules(): Array<{

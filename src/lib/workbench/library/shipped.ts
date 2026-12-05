@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Parser } from 'tar';
+import { entries } from 'tar';
 import registry from '../../../../.pi/skills.registry.json';
 import changelog from '../../../../.pi/skills.changelog.json';
 import lock from '../../../../.pi/skills.lock.json';
@@ -33,20 +33,11 @@ async function skillMarkdown(skillId: string, version: string, expectedHash?: st
   const hash = createHash('sha256').update(archive).digest('hex');
   if (expectedHash && hash !== expectedHash) throw new Error('内置技能快照校验失败。');
   const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const parser = new Parser({
-      strict: true,
-      onReadEntry(entry) {
-        if (entry.type === 'File' && entry.path === skillId + '/SKILL.md') {
-          entry.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-        }
-        entry.resume();
-      },
-    });
-    parser.once('end', resolve);
-    parser.once('error', reject);
-    parser.end(archive);
-  });
+  for await (const entry of entries(archive, { strict: true })) {
+    if (entry.type === 'File' && entry.path === skillId + '/SKILL.md' && entry.size > 0) {
+      chunks.push(Buffer.from(await entry.bytes()));
+    }
+  }
   if (!chunks.length) throw new Error('内置技能快照缺少 SKILL.md。');
   return { text: Buffer.concat(chunks).toString('utf8'), hash };
 }

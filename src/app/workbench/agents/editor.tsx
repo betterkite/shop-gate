@@ -13,9 +13,9 @@ import { ConnectionGrants } from './connection-grants';
 import { ModelSettings } from './model-settings';
 
 const blank: AgentDefinition = { name: '', purpose: '', prompt: '', model: PI_AGENT_DEFAULT_MODEL, maxTurns: 2, capabilities: [] };
-export function Editor({ workspaceId, draft, editable, models, template }: { workspaceId: string; draft?: AgentDraft; editable: boolean; models: ModelOption[]; template?: AgentDefinition }) {
+export function Editor({ workspaceId, draft, editable, models, template, defaults }: { workspaceId: string; draft?: AgentDraft; editable: boolean; models: ModelOption[]; template?: AgentDefinition; defaults?: Partial<Pick<AgentDefinition, 'model' | 'modelConnections' | 'compression'>> }) {
   const router = useRouter();
-  const [definition, setDefinition] = useState(draft?.definition ?? template ?? blank);
+  const [definition, setDefinition] = useState(draft?.definition ?? { ...(template ?? blank), ...defaults });
   const [saved, setSaved] = useState(draft);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');

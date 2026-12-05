@@ -755,6 +755,7 @@ export class DeepSeekProvider implements PiAgentModelProvider {
           type: 'response_start',
           responseId,
           model: typeof chunk.model === 'string' ? chunk.model : request.model,
+          ...(typeof chunk.model !== 'string' && { modelInferred: true }),
         };
       }
 

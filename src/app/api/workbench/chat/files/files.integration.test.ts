@@ -1,4 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { OpenAICompatibleProvider } from '@/lib/agent/providers/openai-compatible';
+import { createAgentExecutor } from '@/lib/workbench/agents/runtime';
+import { NativeTextProvider } from '@/lib/workbench/agents/native-provider';
+import { decideTurn } from '@/lib/workbench/chat/events/store';
+import { makeChatDocumentTool } from '@/lib/workbench/chat/document-tool';
+import { pdfFixture, workbookFixture } from '@/lib/workbench/documents/report-fixtures.test-support';
 import { PrismaClient } from '@prisma/client';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -154,6 +161,132 @@ describe.runIf(process.env.SHOPGATE_CHAT_TEST_POSTGRES === '1')(
       expect((await list.json()).files).toEqual([]);
       expect((await remove(request(link, 'bob', { method: 'DELETE' }), params(a.id))).status).toBe(404);
       expect((await remove(request(link, 'alice', { method: 'DELETE' }), params(a.id))).status).toBe(204);
+    });
+
+    it('previews located text, preserves the private original, and signals an empty PDF before saving', async () => {
+      for (const [name, bytes, location] of [
+        ['book.xlsx',workbookFixture(),'工作表「订单」第 310 行'],
+        ['invoice.pdf',pdfFixture(['','order-778']),'第 2 页'],
+      ] as const) {
+        const response = await upload(request('/api/workbench/chat/files'+qs,'alice',{
+          method:'POST',headers:{'X-Chat-Filename':name},body:new Uint8Array(bytes),
+        }));
+        expect(response.status, name + ' · ' + (response.ok ? '' : await response.clone().text())).toBe(201);
+        const doc:ChatAttachment = await response.json();
+        const preview = await content(request(chatFileHref(workspace,doc),'alice'),params(doc.id));
+        expect(preview.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+        expect(await preview.text()).toContain(location);
+        const raw = await content(request(chatFileHref(workspace,doc,true),'alice'),params(doc.id));
+        expect(Buffer.from(await raw.arrayBuffer())).toEqual(bytes);
+        expect((await content(request(chatFileHref(workspace,doc),'bob'),params(doc.id))).status).toBe(404);
+      }
+      const res = await upload(request('/api/workbench/chat/files'+qs,'alice',{
+        method:'POST',headers:{'X-Chat-Filename':'scan.pdf'},body:new Uint8Array(pdfFixture([''])),
+      }));
+      expect(res.status).toBe(422);
+      expect((await res.json()).message).toContain('文字层');
+    });
+
+    it('uses a controlled PI transport to look up the approved CSV tail and persist a verifiable private citation', async () => {
+      const csv = 'sku,count\n' + 'a,1\n'.repeat(1800) + 'ORD-990,18';
+      const doc = await document('受权长表.csv',csv);
+      const agent = await createAgent(alice,{name:'查表',purpose:'查询行',prompt:'使用附件工具',model:PI_AGENT_DEFAULT_MODEL,capabilities:[],maxTurns:2});
+      await publishAgent(alice,agent.id,agent.revision);
+      const started = await ask(post('alice',{action:'start',agent_id:agent.id,version:1,question:'末行是什么？',request_id:randomUUID(),attachments:[toRef(doc)]}));
+      expect(started.status).toBe(200);
+      const {chatId,turnId} = await started.json();
+      const bodies:string[] = [];
+      const execute = createAgentExecutor(() => new OpenAICompatibleProvider({apiKey:'offline-fixture', maxRetries:0, fetchImpl:async (_url,init) => {
+        const body = String(init?.body);
+        const payload = JSON.parse(body);
+        bodies.push(body);
+        const result = payload.messages.find((m:{role:string}) => m.role==='tool');
+        const delta = result ? {content: result.content.includes('ORD-990,18') ? 'ORD-990,18（第 1802 行）' : '缺少原件数据'} :
+          {tool_calls:[{index:0,id:'lookup',function:{name:'read_turn_attachment',arguments:JSON.stringify({fileId:doc.id,tail:true})}}]};
+        const frame = {id:'controlled',model:payload.model,choices:[{index:0,delta,finish_reason:result?'stop':'tool_calls'}],usage:{prompt_tokens:12,completion_tokens:5,total_tokens:17}};
+        return new Response('data: '+JSON.stringify(frame)+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+      }}));
+      await createChatTick(execute)();
+      expect(bodies).toHaveLength(2);
+      expect(bodies[0]).toContain('read_turn_attachment');
+      expect(bodies[0]).not.toContain('ORD-990');
+      expect((await getChat(alice,chatId)).turns[0]).toMatchObject({status:'completed',answer:'ORD-990,18（第 1802 行）'});
+      const receipts = await db.$queryRaw<{payload:{sources:unknown[]}}[]>`SELECT payload FROM workbench_chat_events WHERE turn_id=${turnId} AND kind='tool'`;
+      expect(receipts.flatMap(row=>row.payload.sources)).toContainEqual(expect.objectContaining({
+        title:'受权长表.csv · 第 1802 行',href:chatFileHref(workspace,doc),excerpt:'ORD-990,18',
+        sha256:createHash('sha256').update(csv).digest('hex'),digestOf:'content',
+      }));
+    });
+
+    it('rejects cross-owner, cross-space, unselected, revoked and stale-lease document lookups', async () => {
+      const [selected,unselected,foreign] = await Promise.all([document('selected.txt','visible'),document('other.txt','unselected'),document('their.txt','foreign','bob')]);
+      const res = await ask(post('alice',{action:'start',agent_id:agentId,version:1,question:'权限核对',request_id:randomUUID(),attachments:[toRef(selected)]}));
+      expect(res.status).toBe(200);
+      const {turnId} = await res.json();
+      const claimId = randomUUID();
+      const ctx = {signal:new AbortController().signal,runId:'local',toolCallId:'lookup',turn:1,operationId:'local'};
+      const read = (fileId:string, scope=alice, claim=claimId) => makeChatDocumentTool({...scope,turnId,claimId:claim}).execute({fileId},ctx);
+      await db.$executeRaw`UPDATE workbench_chat_turns SET claim_id=${claimId},status='running',available_at=now()+interval '120 seconds' WHERE id=${turnId}`;
+      try {
+        expect(await read(selected.id)).toMatchObject({ok:true,data:{hits:[{location:'第 1 行',text:'visible'}]}});
+        for (const attempt of [() => read(unselected.id), () => read(foreign.id), () => read(selected.id,{...alice,actorId:'bob'}),
+          () => read(selected.id,{...alice,workspaceId:'account:alice'}), () => read(selected.id,alice,randomUUID())])
+          await expect(attempt()).rejects.toMatchObject({status:404});
+        await db.authUser.update({where:{id:'alice'},data:{banned:true}});
+        try { await expect(read(selected.id)).rejects.toMatchObject({status:403}); }
+        finally { await db.authUser.update({where:{id:'alice'},data:{banned:false}}); }
+      } finally {
+        await db.$executeRaw`UPDATE workbench_chat_turns SET claim_id=NULL,status='completed',answer='核对完毕',finished_at=now() WHERE id=${turnId}`;
+      }
+      await expect(read(selected.id)).rejects.toMatchObject({status:404});
+    });
+
+    it('sends thumbnails only on an explicitly authorized native vision attempt and leaves replay data text-only', async () => {
+      const model = 'openai-responses:fixture-vision';
+      const prev = process.env.SHOPGATE_WORKBENCH_VISION_MODELS;
+      vi.stubEnv('SHOPGATE_WORKBENCH_VISION_MODELS',model);
+      try {
+        const original = await sharp({create:{width:32,height:20,channels:3,background:'#f00'}}).png().toBuffer();
+        const uploaded = await uploadReference(request('/api/workbench/images/references'+qs,'alice',{
+          method:'POST',headers:{'content-type':'image/png'},body:new Uint8Array(original),
+        }));
+        expect(uploaded.status).toBe(201);
+        const {id} = await uploaded.json();
+        const agent = await createAgent(alice,{name:'看图',purpose:'读图',prompt:'描述图片',model,capabilities:[],maxTurns:1});
+        await publishAgent(alice,agent.id,agent.revision);
+        const wire:string[] = [];
+        const tick = createChatTick(createAgentExecutor(() => new NativeTextProvider('openai-responses','fixture-vision','offline-fixture',async (_url,init) => {
+          wire.push(String(init?.body));
+          return Response.json({id:'r',model:'fixture-vision',status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'完成'}]}],
+            usage:{input_tokens:30,output_tokens:1,total_tokens:31}});
+        })));
+        for (const consent of [false,true]) {
+          const start = {action:'start',agent_id:agent.id,version:1,question:'检查参考图',request_id:randomUUID(),
+            attachments:[{id,kind:'reference',...(consent && {readPixels:true})}]};
+          const res = await ask(post('alice',start));
+          expect(res.status).toBe(200);
+          const {chatId,turnId} = await res.json();
+          await tick();
+          expect((await getChat(alice,chatId)).turns[0].status).toBe('completed');
+          const images = JSON.parse(wire.at(-1)!).input.flatMap((m:{content:unknown}) => Array.isArray(m.content) ? m.content.filter(block=>block.type==='input_image') : []);
+          expect(images).toHaveLength(consent ? 1 : 0);
+          if (consent) {
+            expect(images[0].image_url).toMatch(/^data:image\/jpeg;base64,/);
+            const pixels = Buffer.from(images[0].image_url.split(',')[1],'base64');
+            expect((await sharp(pixels).metadata()).width).toBe(32);
+            const [record] = await db.$queryRaw<{context:string;events:string}[]>`SELECT t.context,(SELECT jsonb_agg(e.payload)::text FROM workbench_chat_events e WHERE e.turn_id=t.id) AS events FROM workbench_chat_turns t WHERE id=${turnId}`;
+            expect(record.events).toContain('thumbnails');
+            expect(record.context + record.events).not.toContain(pixels.toString('base64'));
+            const redo = await decideTurn({...alice,id:turnId,chatId},{action:'redo',reason:'再次检查',requestId:randomUUID()});
+            await tick();
+            expect((await getChat(alice,chatId)).turns.find(t=>t.id===redo.turnId)?.status).toBe('completed');
+            expect(wire.at(-1)).not.toContain('input_image');
+          }
+        }
+      } finally {
+        if (prev === undefined) delete process.env.SHOPGATE_WORKBENCH_VISION_MODELS;
+        else process.env.SHOPGATE_WORKBENCH_VISION_MODELS = prev;
+      }
     });
 
     it('freezes ordered private document and reference selections on immediate and queued turns; protects files through reuse and sharing', async () => {

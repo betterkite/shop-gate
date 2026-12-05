@@ -6,7 +6,7 @@ import { useRef, useState } from 'react';
 import { Cable, Database, Inbox, RefreshCw, Send } from 'lucide-react';
 import { OpenApiCatalog, OperationParameters } from './openapi-catalog';
 import { Button } from '@/components/ui/button';
-import { adapterLabels, connectionQuery, type ConnectionCursors, type ConnectionFeed, type CatalogItem, type Binding, type ConnectionDashboard, type Health } from '@/lib/workbench/connections/types';
+import { businessAdapter, adapterLabels, connectionQuery, type ConnectionCursors, type ConnectionFeed, type CatalogItem, type Binding, type ConnectionDashboard, type Health } from '@/lib/workbench/connections/types';
 
 const healthLabels: Record<Health, string> = {
   unchecked: '尚未检查', configured: '配置就绪', healthy: '最近检查正常', failed: '最近检查失败', unknown: '投递待核对',
@@ -17,7 +17,7 @@ const date = (iso: string) => new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai',
 }).format(new Date(iso));
 const section = 'rounded-xl border bg-card p-5 shadow-sm';
-type Props = { workspaceId: string; actorId: string; initial: ConnectionDashboard; cursors: ConnectionCursors; tab: ConnectionFeed };
+type Props = { canManageBusiness:boolean; workspaceId: string; actorId: string; initial: ConnectionDashboard; cursors: ConnectionCursors; tab: ConnectionFeed };
 
 class RequestFailure extends Error {
   constructor(message: string, readonly code?: string) { super(message); }
@@ -37,7 +37,7 @@ async function draftKey(parts: string[]) {
   return 'shopgate:connection-draft:' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function ConnectionsPanel({ workspaceId, actorId, initial, cursors, tab }: Props) {
+export function ConnectionsPanel({ workspaceId, actorId, initial, cursors, tab, canManageBusiness }: Props) {
   const router = useRouter();
   // Client refreshes belong to the page that requested them, including after Back/Forward navigation.
   const [refreshed, setRefreshed] = useState<{ source: ConnectionDashboard; value: ConnectionDashboard } | null>(null);
@@ -120,9 +120,9 @@ export function ConnectionsPanel({ workspaceId, actorId, initial, cursors, tab }
           return <li key={item.id} className="flex items-center gap-3 py-3">
             <Icon className="size-4 shrink-0 text-primary" /><div className="min-w-0 flex-1"><div className="break-words font-medium">{item.label}</div>
               <div className="mt-0.5 text-xs text-muted-foreground">{adapterLabels[item.adapter]} · {item.ready ? (item.capability === 'read' ? '只读' : '投递') : '等待运维配置'}</div></div>
-            <Button size="sm" variant={bound ? 'ghost' : 'outline'} disabled={busy || !item.ready} onClick={() => bind(item)}>{bound ? '查看绑定' : '绑定'}</Button></li>;
+            <Button size="sm" variant={bound ? 'ghost' : 'outline'} disabled={busy || !item.ready || (!bound && businessAdapter(item.adapter) && !canManageBusiness)} onClick={() => bind(item)}>{bound ? '查看绑定' : '绑定'}</Button></li>;
         })}</ul>
-        <OpenApiCatalog data={data} busy={busy} bind={bind} />
+        <OpenApiCatalog canRegister={canManageBusiness} data={data} busy={busy} bind={bind} />
       </section>
       <section className={section}><h2 className="mb-3 font-semibold">工作区绑定</h2>
         {!data.connections.length ? <p className="text-sm text-muted-foreground">从目录选择一个目标，绑定后可读取数据或投递消息。</p> : <>
@@ -141,13 +141,14 @@ export function ConnectionsPanel({ workspaceId, actorId, initial, cursors, tab }
                     const res = await api<{ method: string }>(workspaceId, '/' + binding.id + '/discover', 'POST', { operation_id: crypto.randomUUID() });
                     setOutput((binding.capability === 'deliver' ? '投递配置就绪' : '读取方法就绪') + ' · ' + res.method);
                   })}>检查连接</Button>
-                <Button size="sm" variant="outline" disabled={busy || (!binding.enabled && (!binding.current || !binding.ready))}
+                <Button size="sm" variant="outline" disabled={busy || (businessAdapter(binding.adapter) && !canManageBusiness) || (!binding.enabled && (!binding.current || !binding.ready))}
                   onClick={() => void action(async () => {
                     await api(workspaceId, '/' + binding.id, 'PATCH', { enabled: !binding.enabled }); setOutput('');
                   })}>{binding.enabled ? '停用' : '启用'}</Button>
               </div>
             </div>
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+              {binding.identityLabel && <><dt className="text-muted-foreground">授权身份</dt><dd>{binding.identityLabel}</dd></>}
               <dt className="text-muted-foreground">绑定编号</dt><dd className="break-all font-mono">{binding.id}</dd>
               <dt className="text-muted-foreground">声明方法</dt><dd className="break-all font-mono">{binding.method || '配置已移除'}</dd>
               {binding.checkedAt && <><dt className="text-muted-foreground">最近检查</dt><dd>{date(binding.checkedAt)}</dd></>}

@@ -1,11 +1,12 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, ClipboardCopy, FilePlus2, FileUp, PencilLine, Send, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { maxChatFileBytes } from '@/lib/workbench/chat/file-contracts';
 import { MAX_BYTES, referencePath, type LibraryDetail } from '@/lib/workbench/library/types';
 
 type Props = { workspaceId: string; item?: LibraryDetail };
@@ -16,22 +17,58 @@ export function AssetActions({ workspaceId, item }: Props) {
   const [form, setForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [imports, setImports] = useState<{ name: string; href?: string; error?: string }[]>([]);
+  const activeImport = useRef<AbortController | null>(null);
+  useEffect(() => () => activeImport.current?.abort(), []);
+  async function importFiles(files: File[]) {
+    if (!files.length || pending.current) return;
+    if (files.length > 8) { setError('一次最多选择 8 份资料。'); return; }
+    const controller = new AbortController();
+    activeImport.current = controller;
+    pending.current = true;
+    setBusy(true); setError(''); setImports([]);
+    try {
+      for (const file of files) {
+        try {
+          const binary = /\.(pdf|xlsx)$/i.test(file.name);
+          if (file.size > (binary ? maxChatFileBytes : MAX_BYTES)) throw new Error(binary ? '原件超过 1 MiB。' : '文本超过 256 KiB。');
+          const query = new URLSearchParams({ workspace_id: workspaceId, filename: file.name });
+          const response = await fetch('/api/workbench/library/import?' + query, {
+            method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' },
+            cache: 'no-store', signal: controller.signal,
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || result.message || '导入失败。');
+          if (controller.signal.aborted) return;
+          const href = referencePath(workspaceId, result.id, result.version) + '&drafts=1';
+          setImports(rows => [...rows, { name: file.name, href }]);
+          if (files.length === 1) router.push(href, { scroll: false });
+        } catch (e) {
+          if (controller.signal.aborted) return;
+          setImports(rows => [...rows, { name: file.name, error: e instanceof Error ? e.message : '导入失败。' }]);
+        }
+      }
+      router.refresh();
+    } finally {
+      activeImport.current = null;
+      pending.current = false;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
   async function submit(
     path: string,
     body: BodyInit,
-    mime = 'application/json',
-    extra?: Record<string, string>,
   ) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setError('');
     try {
-      const params = new URLSearchParams({ workspace_id: workspaceId, ...extra });
+      const params = new URLSearchParams({ workspace_id: workspaceId });
       const response = await fetch('/api/workbench/library' + path + '?' + params, {
         method: 'POST',
         body,
-        headers: { 'Content-Type': mime },
+        headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
       });
       const result = await response.json();
@@ -83,22 +120,18 @@ export function AssetActions({ workspaceId, item }: Props) {
           <>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>
               <FileUp />
-              导入 UTF-8 文档
+              导入 UTF-8 文档、表格和 PDF
             </Button>
             <input
               ref={fileInput}
               type="file"
               className="hidden"
-              aria-label="选择本地 UTF-8 文档"
+              multiple
+              aria-label="选择本地文档、工作簿或文字 PDF"
               onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
+                const files = Array.from(event.currentTarget.files ?? []);
                 event.currentTarget.value = '';
-                if (!file) return;
-                if (file.size > MAX_BYTES) {
-                  setError('文件超过 256 KiB。');
-                  return;
-                }
-                void submit('/import', file, 'application/octet-stream', { filename: file.name });
+                void importFiles(files);
               }}
             />
           </>
@@ -116,6 +149,10 @@ export function AssetActions({ workspaceId, item }: Props) {
           </Button>
         )}
       </div>
+      {!item && <p className="text-xs text-muted-foreground">一次最多 8 份。CSV 和其他 UTF-8 文本每份最多 256 KiB。XLSX、文字 PDF 原件每份最多 1 MiB。资料库保存可审核的提取文本（含位置，最多 256 KiB）。XLSX 读取可见工作表和已保存的单元格值。扫描 PDF 需先做 OCR。</p>}
+      {imports.length > 0 && <ul aria-label="逐文件导入结果" className="text-sm">
+        {imports.map((r, index) => <li key={index}>{r.href ? <a className="text-primary underline" href={r.href}>{r.name} · 查看草稿</a> : <span role="alert">{r.name} · {r.error}</span>}</li>)}
+      </ul>}
       {form && (
         <form onSubmit={save} className="space-y-3 rounded-lg border bg-background p-4">
           <label className="block space-y-1 text-sm">

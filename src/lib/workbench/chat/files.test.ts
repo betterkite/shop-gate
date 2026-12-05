@@ -71,6 +71,9 @@ describe('private chat file materials', () => {
       b = { kind: 'reference' as const, id: randomUUID() };
     expect(attachmentSelection.parse([a, b])).toEqual([a, b]);
     expect(sameSelection([], undefined)).toBe(true);
+    expect(attachmentSelection.parse([{...b,readPixels:true}])).toEqual([{...b,readPixels:true}]);
+    expect(sameSelection([b], [{...b,readPixels:true}])).toBe(false);
+    expect(attachmentSelection.safeParse([{...a,readPixels:true}]).success).toBe(false);
     expect(sameSelection([a, b], [b, a])).toBe(false);
     for (const value of [
       [a, a],

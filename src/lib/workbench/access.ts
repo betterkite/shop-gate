@@ -30,7 +30,7 @@ export class WorkbenchProblem extends Error {
 }
 
 /** Scheduled jobs have no browser session. Resolve current account and membership for every execution. */
-export async function recheckWorkbenchActor(workspaceId: string, actorId: string, mode: WorkbenchMode) {
+export async function recheckWorkbenchActor(workspaceId: string, actorId: string, mode: WorkbenchMode, additionalProjectActions: readonly PermissionAction[] = []) {
   if (!Object.hasOwn(capability, mode)) throw new WorkbenchProblem(403, '此操作需要工作台权限。');
   if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(workspaceId)) throw new WorkbenchProblem(400, '工作空间编号无效。');
   const user = await prisma.authUser.findUnique({
@@ -76,6 +76,7 @@ export async function recheckWorkbenchActor(workspaceId: string, actorId: string
   if (!personal) {
     actions.add('project.read');
     actions.add(projectCapability[mode]);
+    for (const action of additionalProjectActions) actions.add(action);
   }
   for (const action of actions) {
     if (

@@ -4,12 +4,14 @@ import { prisma } from '@/lib/db/client';
 import { assertStructuralQuotaCapacity, createTransactionalQuotaService, QuotaError } from '@/lib/quota/service';
 import { AgentStudioError, limits, type AgentScope, type ScopedInput } from './contracts';
 
+import type { AgentTrace } from './trace';
 import type { ModelUsage, TokenBudget } from './meter';
 
 import type { ChatExecution } from '@/lib/workbench/chat/events/contracts';
 import type { SkillTrialContext } from '@/lib/workbench/library/skill-loading/contracts';
 
 export type ExecutionInput = AgentScope & ScopedInput & {
+  recordTrace?: (event: AgentTrace) => Promise<void>;
   agentId: string; version: number; operationId: string; signal: AbortSignal; chatTurnId?: string; chat?: ChatExecution; skillTrial?: SkillTrialContext;
 };
 const metric = 'llm.total_tokens.monthly';

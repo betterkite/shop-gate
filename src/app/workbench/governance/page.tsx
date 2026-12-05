@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { settledImageBills } from '@/lib/workbench/governance/image-settlements';
+import { ManualImageBill } from './manual-image-bill';
 import { CheckReceipt } from './audit';
 import { outstandingImages } from '@/lib/workbench/governance/image-audit';
 import { headers } from 'next/headers';
@@ -8,12 +10,12 @@ import { spaceUsage, dateRange, recentRange } from '@/lib/workbench/governance/u
 import { PolicyForm } from './form';
 
 export const metadata = { title: '空间预算与用量 · Shop Gate' };
-const stages: Record<string, string> = { planning: '规划', execution: '执行', acceptance: '验收' };
+const stages: Record<string, string> = { planning: '规划', execution: '执行', acceptance: '验收', studio: '应用工坊构建' };
 const yuan = (v: number) => v.toLocaleString('zh-CN', { maximumFractionDigits: 6 });
 export default async function Governance({
   searchParams,
 }: {
-  searchParams: Promise<{ workspace_id?: string; start?: string; end?: string; images_page?: string }>;
+  searchParams: Promise<{ workspace_id?: string; start?: string; end?: string; images_page?: string; bills_page?: string }>;
 }) {
   const params = await searchParams,
     defaults = recentRange();
@@ -29,10 +31,14 @@ export default async function Governance({
     if (!Number.isSafeInteger(imagePage) || imagePage < 1 || imagePage > 100000)
       throw new WorkbenchProblem(422, '图片费用页码无效。');
     const pending = await outstandingImages(s.workspaceId, imagePage);
-    const link = (p: number) =>
+    const billPage = Number(params.bills_page || 1);
+    if (!Number.isSafeInteger(billPage) || billPage < 1 || billPage > 100000)
+      throw new WorkbenchProblem(422, '人工核销页码无效。');
+    const history = await settledImageBills(s, billPage);
+    const link = (p: number, b = billPage) =>
       '/workbench/governance?' +
-      new URLSearchParams({ workspace_id: s.workspaceId, ...range.data, images_page: String(p) }) +
-      '#image-receipts';
+      new URLSearchParams({ workspace_id: s.workspaceId, ...range.data, images_page: String(p), bills_page: String(b) }) +
+      (b === billPage ? '#image-receipts' : '#image-bills');
     const policy = await policyView(s.workspaceId),
       usage = await spaceUsage(s.workspaceId, range.data);
     return (
@@ -71,8 +77,8 @@ export default async function Governance({
           </form>
           <p>
             文本运行 {usage.text.runs} 次，共记录 {usage.text.tokens.toLocaleString()} 词元。图片已确认{' '}
-            {usage.image.attempts} 次，完成 {usage.image.completed} 张，收到费用回执{' '}
-            {yuan(usage.image.cents / 100)} 元，另有 {usage.image.unsettled} 次待核对。
+            {usage.image.attempts} 次，完成 {usage.image.completed} 张，已核实费用{' '}
+            {yuan(usage.image.cents / 100)} 元，其中 {usage.image.zero} 次确认为零扣费，另有 {usage.image.unsettled} 次金额未知。
           </p>
           <p>总体缓存命中率 · {usage.cache.percent === null ? '暂无可计算的输入' : usage.cache.percent.toFixed(1)+'%'}
             {' · 命中 ' + usage.cache.hits.toLocaleString() + ' / 已知输入 ' + usage.cache.knownInput.toLocaleString() + ' Token'}
@@ -144,6 +150,8 @@ export default async function Governance({
                   {yuan(r.cap / 100)} 元
                   {r.disputed !== null ? ' · 回执金额 ' + yuan(r.disputed / 100) + ' 元，高于确认上限' : ''}
                 </p>
+                <p className="break-all">{r.provider} · 请求 {r.id}{r.upstreamId && ' · 上游请求 ' + r.upstreamId}</p>
+                <ManualImageBill workspace={s.workspaceId} id={r.id} cap={r.cap} />
                 <CheckReceipt ws={s.workspaceId} id={r.id} />
               </li>
             ))}
@@ -162,6 +170,29 @@ export default async function Governance({
               )}
             </nav>
           )}
+        </section>
+        <section id="image-bills" className="space-y-3 rounded-xl border bg-card p-5">
+          <h2 className="font-semibold">人工核销记录</h2>
+          {!history.rows.length && <p className="text-sm">本页没有人工核销记录。</p>}
+          <ul className="divide-y">
+            {history.rows.map((r) => (
+              <li key={r.id} className="space-y-1 break-all py-2 text-sm">
+                <strong>{r.actualCents === 0 ? '确认零扣费' : '已核销 ' + yuan(r.actualCents / 100) + ' 元'} · {r.billLine}</strong>
+                <p>{r.provider} · 请求 {r.id}{r.upstreamId && ' · 上游请求 ' + r.upstreamId} · 执行人 {r.actor}</p>
+                <p>{r.reviewer}（{r.reviewedBy}） · {r.reviewedAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）</p>
+                <p>核对依据 · {r.evidence}</p>
+                {r.disputed !== null && <p>服务商曾报告超上限金额 {yuan(r.disputed / 100)} 元。</p>}
+                {r.providerCents !== null && <p>
+                  {r.providerCents === r.actualCents ? '供应商回执金额一致' : '迟到回执金额与人工记录不符'} · {r.providerReceipt} · {yuan(r.providerCents / 100)} 元
+                </p>}
+                {r.provider === 'gateway-v1' && <CheckReceipt ws={s.workspaceId} id={r.id} />}
+              </li>
+            ))}
+          </ul>
+          {(history.more || billPage > 1) && <nav className="flex gap-4 text-sm text-primary" aria-label="人工核销记录分页">
+            {billPage > 1 && <Link scroll={false} href={link(imagePage, billPage - 1)}>上一页</Link>}
+            {history.more && <Link scroll={false} href={link(imagePage, billPage + 1)}>下一页</Link>}
+          </nav>}
         </section>
       </main>
     );

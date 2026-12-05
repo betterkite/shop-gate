@@ -179,6 +179,25 @@ describe.runIf(process.env.SHOPGATE_LIBRARY_TEST_POSTGRES === '1')(
       }
     });
 
+    it('locates the tail of the exact published report selected for the release', async () => {
+      const item = await createAsset(ws, 'owner', '日报', 'id,count\n' + 'a,4\n'.repeat(900) + 'wide,' + 'x'.repeat(600) + 'ACC-738', '订单.csv');
+      for (const action of ['review','publish']) await changeAsset(ws,'owner',item.id,{action,version:1});
+      const make = async (pins: DocumentBinding[]) => {
+        const response = await create(request({ ...definition, documentBindings:pins }));
+        expect(response.status).toBe(200);
+        const {agent} = await response.json();
+        await publishVersion(agent.id,agent.revision);
+        return agent.id as string;
+      };
+      const source = {workspaceId:ws,id:item.id,version:1};
+      const bound = await make([source]);
+      const unbound = await make([]);
+      expect(await hits(bound,1,'ACC-738')).toMatchObject([{id:item.id,location:'第 902 行',
+        text:expect.stringContaining('ACC-738'),reference:referencePath(ws,item.id,1)}]);
+      expect(await hits(unbound,1,'ACC-738')).toEqual([]);
+      expect(await hits(bound,1,referencePath('elsewhere',item.id,1))).toEqual([]);
+    });
+
     it('searches only the agent release and exact document version, including direct citations and preview', async () => {
       const a = await asset('版本一');
       const b = await asset('版本二');

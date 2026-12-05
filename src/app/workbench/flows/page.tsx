@@ -6,12 +6,14 @@ import { requireWorkbenchAccess, recheckWorkbenchActor, workbenchError, Workbenc
 import { getFlow, getRun, listFlows, listPendingReviews, listRuns } from '@/lib/workbench/flows/store';
 import { FlowError } from '@/lib/workbench/flows/design';
 import { FlowEditor } from './editor';
+import { getNodeSession } from '@/lib/workbench/flows/node-session';
+import { NodeSession } from './node-session';
 import { RunPanel } from './run-panel';
 import { btn, caption, card, displayTime, href, primary, states } from './view';
 
 export const metadata: Metadata = { title: '工作流 · Shop Gate' };
 export const dynamic = 'force-dynamic';
-type Params = { workspace_id?: string; view?: string; flow_id?: string; run_id?: string; page?: string; filter?: string; after?: string; before?: string };
+type Params = { workspace_id?: string; view?: string; flow_id?: string; run_id?: string; node_id?: string; page?: string; filter?: string; after?: string; before?: string };
 
 async function allowed(workspaceId: string, actorId: string, mode: 'edit' | 'run') {
   try { await recheckWorkbenchActor(workspaceId, actorId, mode); return true; }
@@ -39,7 +41,12 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
   const listLink = (n: number) => href(workspaceId, { view: runsView ? 'runs' : 'flows', page: String(n) });
   let content;
   try {
-    if (params.run_id) {
+    if (params.node_id !== undefined) {
+      if (typeof params.node_id !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(params.node_id) || typeof params.run_id !== 'string') {
+        throw new FlowError('节点子会话链接无效');
+      }
+      content = <NodeSession workspaceId={workspaceId} session={await getNodeSession(auth, params.run_id, params.node_id)} />;
+    } else if (params.run_id) {
       const run = await getRun(workspaceId, params.run_id);
       content = <RunPanel key={workspaceId + run.id} {...{ workspaceId, actorId, canRun, run }} />;
     } else if (params.flow_id || params.view === 'new') {
@@ -76,7 +83,14 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
             <span className="min-w-0"><strong className="block break-words">{row.name}</strong>
               <span className={caption}>{isRun ? displayTime(row.createdAt) + ' · v' + row.version : row.latestVersion ? '已发布 v' + row.latestVersion : '草稿'}</span></span>
             <span className="shrink-0 text-sm text-primary">{isRun ? states[row.status] : '查看流程'} ›</span>
-          </Link></li>;
+          </Link>
+            {isRun && row.agentNodes.length > 0 && <details className="mb-2 text-sm">
+              <summary className="cursor-pointer">节点子会话（{row.agentNodes.length}）</summary>
+              <ul className="flex flex-wrap gap-2 py-2">{row.agentNodes.map(node => <li key={node.id}>
+                <Link className={btn} href={href(workspaceId, { run_id: row.id, node_id: node.id })}>{node.name}</Link>
+              </li>)}</ul>
+            </details>}
+          </li>;
         })}</ul>
         {(page > 1 || rows.length === 30) && <nav className="flex gap-2" aria-label="分页">
           {page > 1 && <Link className={btn} href={listLink(page-1)}>上一页</Link>}

@@ -15,8 +15,8 @@ export function OperationParameters({ details }: { details: OpenApiDetails }) {
   )}</ul>;
 }
 
-type Props = { data: ConnectionDashboard; busy: boolean; bind: (item: CatalogItem) => void };
-function Operations({ serviceId, data, busy, bind }: Props & { serviceId: string }) {
+type Props = { canRegister:boolean; data: ConnectionDashboard; busy: boolean; bind: (item: CatalogItem) => void };
+function Operations({ serviceId, data, busy, bind, canRegister }: Props & { serviceId: string }) {
   const items = data.catalog.filter(item => item.openapi?.serviceId === serviceId);
   const service = data.openapiServices.find(s => s.id === serviceId)!;
   const [description, setDescription] = useState('');
@@ -78,7 +78,7 @@ function Operations({ serviceId, data, busy, bind }: Props & { serviceId: string
       </label>
       <code className="block break-all text-sm">GET {selected.openapi!.path}</code>
       <OperationParameters details={selected.openapi!} />
-      <Button size="sm" disabled={busy || !selected.ready} onClick={() => bind(selected)}>
+      <Button size="sm" disabled={busy || !selected.ready || (!canRegister && !bound)} onClick={() => bind(selected)}>
         {bound ? '查看操作绑定' : '绑定只读操作'}
       </Button>
     </> : <p className="text-sm text-muted-foreground">当前没有可选操作。</p>}

@@ -21,7 +21,7 @@ export function selectedVersion(params: URLSearchParams) {
   const value = params.get('version');
   return value === null ? undefined : parseVersionLabel(value);
 }
-export async function readText(request: Request, mime: string, limit = MAX_BYTES) {
+export async function readBytes(request: Request, mime: string, limit = MAX_BYTES) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== mime) {
     throw new LibraryError(415, '资料内容格式无效。');
   }
@@ -45,8 +45,12 @@ export async function readText(request: Request, mime: string, limit = MAX_BYTES
   } finally {
     reader.releaseLock();
   }
+  return Buffer.concat(bytes);
+}
+export async function readText(request: Request, mime: string, limit = MAX_BYTES) {
+  const bytes = await readBytes(request, mime, limit);
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(bytes));
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new LibraryError(400, '请选择 UTF-8 编码的文本文件。');
   }

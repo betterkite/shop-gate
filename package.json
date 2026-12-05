@@ -123,6 +123,7 @@
   "dependencies": {
     "@earendil-works/pi-agent-core": "0.82.1",
     "@earendil-works/pi-ai": "0.82.1",
+    "@napi-rs/canvas": "0.1.100",
     "@node-rs/argon2": "^2.0.2",
     "@prisma/client": "^6.19.3",
     "@radix-ui/react-alert-dialog": "^1.1.23",
@@ -138,6 +139,7 @@
     "js-yaml": "^4.3.2",
     "lucide-react": "^1.16.0",
     "next": "^16.4.6",
+    "pdfjs-dist": "5.6.205",
     "postcss": "^8.5.28",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

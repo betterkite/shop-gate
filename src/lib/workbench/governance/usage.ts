@@ -52,6 +52,13 @@ export async function spaceUsage(ws: string, range: z.infer<typeof dateRange>) {
         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.metadata->'calls')='array'
           THEN e.metadata->'calls' ELSE '[]'::jsonb END) c
         WHERE op.workspace_id=${ws} AND op.started_at>=${from} AND op.started_at<${until}
+        UNION ALL
+        SELECT COALESCE(b.reported_model,'实际模型未知'), 'studio', b.usage IS NOT NULL,
+          (b.usage->>'inputTokens')::bigint,(b.usage->>'outputTokens')::bigint,(b.usage->>'cachedInputTokens')::bigint,
+          CASE WHEN b.meter_final AND e.metadata->>'estimatedYuan' IS NOT NULL THEN e.metadata->'rate' END
+        FROM workbench_studio_builds b LEFT JOIN usage_events e ON e.source_id=b.request_id
+          AND e.source_type='studio_build' AND e.metric='agent.requests.daily'
+        WHERE b.workspace_id=${ws} AND b.invoked AND b.started_at>=${from} AND b.started_at<${until}
       ), priced AS (SELECT *,reported AND rate IS NOT NULL AND
         (h IS NOT NULL OR rate->'cached'=rate->'input') AS can_price FROM samples)
       SELECT model,stage,count(*)::int calls,count(*) FILTER(WHERE NOT reported)::int AS unknown,
@@ -65,12 +72,17 @@ export async function spaceUsage(ws: string, range: z.infer<typeof dateRange>) {
       prisma.$queryRaw<
         { runs: number; tokens: number }[]
       >`SELECT count(*)::int runs,COALESCE(sum(tokens),0)::float8 tokens
-      FROM workbench_agent_operations WHERE workspace_id=${ws} AND started_at>=${from} AND started_at<${until}`,
+      FROM (
+        SELECT tokens FROM workbench_agent_operations WHERE workspace_id=${ws} AND started_at>=${from} AND started_at<${until}
+        UNION ALL
+        SELECT (usage->>'totalTokens')::bigint FROM workbench_studio_builds WHERE workspace_id=${ws}
+          AND invoked AND started_at>=${from} AND started_at<${until}
+      ) text_runs`,
       prisma.$queryRaw<
-        { attempts: number; completed: number; unsettled: number; cents: number }[]
+        { attempts: number; completed: number; unsettled: number; zero: number; cents: number }[]
       >`SELECT count(*)::int attempts,
       count(*) FILTER(WHERE state='complete')::int completed,count(*) FILTER(WHERE actual_cents IS NULL)::int unsettled,
-      COALESCE(sum(actual_cents),0)::float8 cents FROM workbench_image_plans
+      count(*) FILTER(WHERE actual_cents=0)::int zero, COALESCE(sum(actual_cents),0)::float8 cents FROM workbench_image_plans
       WHERE workspace_id=${ws} AND confirmed_at>=${from} AND confirmed_at<${until}`,
     ],
     { isolationLevel: 'RepeatableRead' },

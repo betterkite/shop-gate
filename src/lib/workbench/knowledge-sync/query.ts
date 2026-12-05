@@ -17,6 +17,7 @@ export type KnowledgeHit = {
   title: string;
   text: string;
   reference: string;
+  location?: string;
   bindingId?: string;
   nodeToken?: string;
   url?: string;

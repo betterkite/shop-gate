@@ -1,3 +1,4 @@
+import { compression } from '@/lib/workbench/model-defaults/contracts';
 import { documentBindingsSchema } from '@/lib/workbench/library/document-bindings/contracts';
 import { skillPinsSchema } from '@/lib/workbench/library/skill-loading/contracts';
 import { modelPinsSchema } from '@/lib/workbench/model-connections/contracts';
@@ -44,6 +45,7 @@ export const definitionSchema = z.strictObject({
   purpose: requiredText(limits.purpose),
   prompt: requiredText(limits.prompt),
   model: modelId,
+  compression: compression.optional(),
   stages: z.strictObject({
     planning: stageModel.optional(),
     execution: retrySettings.optional(),

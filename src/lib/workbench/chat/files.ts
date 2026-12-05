@@ -5,6 +5,8 @@ import { acquireQuotaAdvisoryLock } from '@/lib/quota/locking';
 import { WorkbenchProblem } from '@/lib/workbench/access';
 import { listReferences } from '@/lib/workbench/images/assets';
 import type { ReferenceInfo } from '@/lib/workbench/images/contracts';
+import { binaryKind, binaryRows, rowLocation } from '@/lib/workbench/documents/binary';
+import { safeSlice } from '@/lib/workbench/documents/locations';
 import type { Scope } from './contracts';
 import {
   asChatImage,
@@ -20,7 +22,7 @@ const missing = () => new WorkbenchProblem(404, '当前账号在此工作空间�
 const fields = Prisma.sql`id,'file'::text AS kind,name,mime,size_bytes AS "sizeBytes"`;
 const owner = (s: Scope) => Prisma.sql`workspace_id=${s.workspaceId} AND actor_id=${s.actorId}`;
 
-export function extractDocument(rawName: string, bytes: Buffer) {
+function documentHeader(rawName: string, bytes: Buffer) {
   const name = rawName.normalize('NFC').trim();
   if (
     !name ||
@@ -30,9 +32,14 @@ export function extractDocument(rawName: string, bytes: Buffer) {
   )
     throw new WorkbenchProblem(422, '文件名无效。');
   const mime = documentType(name);
-  if (!mime) throw new WorkbenchProblem(415, '支持 TXT、CSV、Markdown 和 JSON 文本。');
+  if (!mime) throw new WorkbenchProblem(415, '支持 TXT、CSV、TSV、Markdown、JSON、XLSX 和文字 PDF。');
   if (!bytes.length || bytes.length > maxChatFileBytes)
-    throw new WorkbenchProblem(413, '文本附件须为 1 字节至 1 MiB。');
+    throw new WorkbenchProblem(413, '文档附件须为 1 字节至 1 MiB。');
+  return { name, mime };
+}
+
+export function extractDocument(rawName: string, bytes: Buffer) {
+  const { name, mime } = documentHeader(rawName, bytes);
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -56,8 +63,24 @@ export function extractDocument(rawName: string, bytes: Buffer) {
   return { name, mime, excerpt, clipped: excerpt.length < normalized.length };
 }
 
-export async function saveChatFile(s: Scope, rawName: string, bytes: Buffer) {
-  const { name, mime, excerpt, clipped } = extractDocument(rawName, bytes);
+async function prepareDocument(rawName: string, bytes: Buffer, signal?: AbortSignal) {
+  const header = documentHeader(rawName, bytes);
+  const kind = binaryKind(header.name);
+  if (!kind) return extractDocument(header.name, bytes);
+  const rows = await binaryRows(kind, bytes, signal);
+  const lines: string[] = [];
+  let size = 0;
+  for (const row of rows) {
+    const line = rowLocation(row) + ' · ' + row.text;
+    size += line.length + (lines.length ? 1 : 0);
+    lines.push(safeSlice(line, 0, 2400));
+    if (size > 2400) break;
+  }
+  return { ...header, excerpt: safeSlice(lines.join('\n'), 0, 2400), clipped: size > 2400 };
+}
+
+export async function saveChatFile(s: Scope, rawName: string, bytes: Buffer, signal?: AbortSignal) {
+  const { name, mime, excerpt, clipped } = await prepareDocument(rawName, bytes, signal);
   const digest = createHash('sha256').update(bytes).digest('hex');
   return prisma.$transaction(async (tx) => {
     await acquireQuotaAdvisoryLock(tx, 'chat-files', JSON.stringify([s.workspaceId, s.actorId]));
@@ -131,17 +154,18 @@ export async function resolveChatFiles(
   return refs.map((ref) => {
     const item = available.find((a) => a.kind === ref.kind && a.id === ref.id);
     if (!item) throw missing();
-    return item;
+    return ref.readPixels ? { ...item, readPixels: true } : item;
   });
 }
 
 export function descriptors(materials: AttachmentMaterial[]): ChatAttachment[] {
-  return materials.map(({ kind, id, name, mime, sizeBytes, width, height }) => ({
+  return materials.map(({ kind, id, name, mime, sizeBytes, width, height, readPixels }) => ({
     kind,
     id,
     name,
     mime,
     sizeBytes,
     ...(width && height ? { width, height } : {}),
+    ...(readPixels && { readPixels }),
   }));
 }

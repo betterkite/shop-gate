@@ -11,11 +11,13 @@ import {
   type Plan,
   type PlanInput,
 } from './contracts';
-import { imageSettings } from './settings';
+import { newImageSettings } from '../model-defaults/store';
+import { defaultQuality, type ImageSettings } from './settings';
 
 type StoredPlan = Omit<Plan, 'createdAt' | 'expiresAt'> & { createdAt: Date; expiresAt: Date };
 const fields = Prisma.sql`id, series_id AS "seriesId", parent_id AS "parentId", version, purpose, reference_ids AS "referenceIds",
-  instructions, prompt, size, model, provider, upstream_request_id AS "upstreamId", estimate_cents AS "estimateCents", cap_cents AS "capCents", actual_cents AS "actualCents",
+  instructions, prompt, size, model, provider,
+  COALESCE(image_quality, CASE provider WHEN 'openai-images' THEN 'low' ELSE 'provider' END) AS quality, defaults_revision AS "defaultsRevision", upstream_request_id AS "upstreamId", estimate_cents AS "estimateCents", cap_cents AS "capCents", actual_cents AS "actualCents",
   receipt_id AS "receiptId", disputed_cents AS "disputedCents", state, message, created_at AS "createdAt", expires_at AS "expiresAt"`;
 function fromRow(row: StoredPlan): Plan {
   return { ...row, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() };
@@ -49,11 +51,12 @@ export async function listPlans(s: ImageScope, offset = 0, seriesId?: string, pe
 export async function createPlan(
   s: ImageScope,
   input: PlanInput,
-  settings = imageSettings(s.workspaceId),
+  suppliedSettings?: ImageSettings,
   toolKey: string | null = null,
   budgetOperationId?: string,
 ) {
   const spec = planInput.parse(input);
+  const settings = suppliedSettings ?? await newImageSettings(s);
   const parent = spec.kind === 'revise' ? await getPlan(s, spec.parentId) : null;
   if (parent && parent.state !== 'complete') throw new WorkbenchProblem(409, '只有已生成的版本可用于修改。');
   const origin = budgetOperationId ?? (parent ? (await prisma.$queryRaw<{ origin: string | null }[]>
@@ -91,9 +94,9 @@ export async function createPlan(
     .filter(Boolean)
     .join('\n');
   const [row] = await prisma.$queryRaw<StoredPlan[]>`INSERT INTO workbench_image_plans
-    (id, workspace_id, actor_id, series_id, parent_id, purpose, instructions, prompt, size, reference_ids, model, estimate_cents, cap_cents, tool_key, provider, provider_binding, budget_operation_id)
+    (id, workspace_id, actor_id, series_id, parent_id, purpose, instructions, prompt, size, reference_ids, model, image_quality, defaults_revision, estimate_cents, cap_cents, tool_key, provider, provider_binding, budget_operation_id)
     VALUES (${id}, ${s.workspaceId}, ${s.actorId}, ${parent?.seriesId ?? id}, ${parent?.id ?? null}, ${purpose},
-      ${spec.instructions}, ${prompt}, ${size}, ${storedRefs}, ${settings.model},
+      ${spec.instructions}, ${prompt}, ${size}, ${storedRefs}, ${settings.model}, ${defaultQuality(settings)}, ${settings.defaultsRevision ?? null},
       ${settings.estimateCents}, ${settings.capCents}, ${toolKey}, ${settings.provider}, ${settings.binding}, ${origin ?? null})
     ON CONFLICT (workspace_id, actor_id, tool_key) DO NOTHING RETURNING ${fields}`;
   if (row) return fromRow(row);

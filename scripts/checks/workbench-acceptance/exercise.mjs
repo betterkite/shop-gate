@@ -82,6 +82,7 @@ try {
     await page.getByRole('region', { name: '项目成员' }).getByText(new RegExp(viewer.name)).waitFor();
     return { method: 'PUT', status: response.status(), role: member.role, userId: viewer.id };
   });
+  await stage('appStudio', () => exerciseAppStudio(page, f.origin, ws, root));
   const bound = await stage('bindConnectors', async () => {
     await page.goto(url('connections'));
     const bind = async name => {
@@ -177,6 +178,21 @@ try {
     await observer.goto(url('flows', { run_id: run.id }));
     await observer.getByRole('heading', { name: '节点进度' }).waitFor();
     assert.equal(await observer.getByRole('button', { name: '审核通过' }).count(), 0);
+    const nav = observer.getByRole('navigation', { name: 'Agent 工作台导航' });
+    await nav.getByRole('link', { name: '助手对话', exact: true }).waitFor();
+    for (const name of ['模型连接', '空间预算与用量']) {
+      assert.equal(await nav.getByRole('link', { name, exact: true }).count(), 0);
+    }
+    for (const section of ['model-connections', 'governance']) {
+      const direct = await observer.request.get(api(section, ''));
+      assert.equal(direct.status(), 403, 'A direct request to the management endpoint must still be denied');
+    }
+
+    const personalNavigation = await page.request.get(f.origin + '/api/workbench/navigation');
+    assert.equal(personalNavigation.status(), 200);
+    assert((await personalNavigation.json()).paths.includes('/workbench/governance'));
+    const unavailable = await observer.request.get(f.origin + '/api/workbench/navigation?workspace_id=missing-team');
+    assert.equal(unavailable.status(), 404);
     const denied = {};
     for (const [label, target, data] of [
       ['approve', api('flows', '/runs/' + run.id + '/actions'), { action: 'approve', nodeId: flow.reviewNode }],
@@ -270,7 +286,7 @@ try {
     if (!resume) assert.equal(calls.modelCalls, 2);
     assert.equal(await countInbox(), 1);
     const lanes = await query('SELECT lane FROM workbench_worker_health ORDER BY lane');
-    assert.deepEqual(lanes.map(x => x.lane), ['automation', 'chat', 'evaluations', 'flows', 'hooks', 'images', 'inbound', 'knowledge', 'retention']);
+    assert.deepEqual(lanes.map(x => x.lane), ['automation', 'chat', 'environments', 'evaluations', 'flows', 'hooks', 'images', 'inbound', 'knowledge', 'retention']);
     return { chat: chatId, turn: turn.id, agentTokens: 30, fixtureCallsBefore, modelCalls: calls.modelCalls, lanes: lanes.map(x => x.lane) };
   }).catch(error => { chatError = error; });
   await stage('mountedFiles', async () => {
@@ -293,8 +309,40 @@ try {
 
   });
   await stage('marketplaceReport', () => exerciseMarketplace(page, f.origin, ws, root));
-  await stage('appStudio', () => exerciseAppStudio(page, f.origin, ws, root));
   let navigationError;
+  await stage('workspaceSettingsAndNodeHistory', async () => {
+    await page.goto(url('flows', { run_id: run.id }));
+    await page.getByRole('link', { name: '查看节点子会话' }).first().click();
+    await page.getByRole('heading', { name: /节点子会话/ }).waitFor();
+    await page.getByRole('heading', { name: '模型与工具回执' }).first().waitFor();
+
+    await page.goto(url('model-connections'));
+    const compression = page.getByLabel('上下文压缩策略');
+    await compression.selectOption('early');
+    await page.getByRole('button', { name: '保存默认配置' }).click();
+    await page.getByText('默认配置已保存。', { exact: true }).waitFor();
+    await page.reload();
+    assert.equal(await compression.inputValue(), 'early');
+
+    await page.goto(url('environments'));
+    await page.getByRole('heading', { name: '最近运行实例' }).waitFor();
+    await page.goto(url('connections/rules'));
+    await page.getByRole('heading', { name: '助手经营工具权限' }).waitFor();
+    await page.goto(url('governance'));
+    await page.getByRole('heading', { name: '人工核销记录' }).waitFor();
+    const sessionPath = '**/api/auth/get-session*';
+    await page.route(sessionPath, route => route.fulfill({ status: 429, contentType: 'application/json',
+      body: JSON.stringify({ code: 'RATE_LIMITED', message: 'Try again later' }) }));
+    try {
+      await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/get-session'
+        && response.status() === 429), page.reload()]);
+      await page.getByRole('navigation', { name: 'Agent 工作台导航' }).getByRole('link', { name: '助手对话' }).click();
+      await page.waitForURL(url('chat'));
+      assert.equal(new URL(page.url()).searchParams.get('workspace_id'), ws);
+    } finally { await page.unroute(sessionPath); }
+    return { compression: 'early', nodeReceipts: true, environmentHistory: true, connectorRules: true,
+      billingHistory: true, sessionRateLimitRetainsRoute: true };
+  });
   try { await stage('responsiveNavigation', () => checkNavigation(page, f.origin, ws, root)); }
   catch (error) { navigationError = error; }
   if (chatError || navigationError) throw new Error([chatError, navigationError].filter(Boolean).map(err => err.message).join(' / '));

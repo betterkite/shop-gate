@@ -15,7 +15,7 @@ export function openAIImages(token: string, transport: typeof fetch = fetch): Im
         model: plan.model,
         prompt: plan.prompt,
         size: plan.size,
-        quality: 'low',
+        quality: plan.quality ?? 'low',
         output_format: 'png',
         n: 1,
       };

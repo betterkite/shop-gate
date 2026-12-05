@@ -200,7 +200,7 @@ async function publish(page, observer, ws, kind) {
     create = await responseTo(page, 'POST', api, () => button(page, '保存草稿').click());
   } else {
     create = await responseTo(page, 'POST', api + '/import', async () => {
-      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), button(page, '导入 UTF-8 文档').click()]);
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), button(page, '导入 UTF-8 文档、表格和 PDF').click()]);
       await chooser.setFiles({ name: title, mimeType: 'text/plain', buffer: Buffer.from(body) });
     });
   }

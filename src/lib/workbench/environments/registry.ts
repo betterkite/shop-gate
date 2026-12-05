@@ -16,23 +16,27 @@ const reports = z
   .max(16)
   .refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length)
   .optional();
-const common = { id, label, reports, workspaceIds: z.array(z.string().min(1).max(120)).min(1).max(128) };
+const common = { id, label, reports, identityLabel: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} _.-]+$/u).optional(), workspaceIds: z.array(z.string().min(1).max(120)).min(1).max(128) };
 const host = z
   .string()
   .min(1)
   .max(253)
   .regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/);
 const dns = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+// Per-command lease stays within the fixed helper and connector deadlines.
+const leaseSeconds = z.number().int().min(1).max(12).optional();
 const config = z.discriminatedUnion('kind', [
   z.strictObject({
     ...common,
     kind: z.literal('local'),
+    leaseSeconds,
     readDirectory: file.optional(),
     reportDirectory: file.optional(),
   }),
   z.strictObject({
     ...common,
     kind: z.literal('ssh'),
+    leaseSeconds,
     projectFiles: z.boolean().optional(),
     host,
     user: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
@@ -43,6 +47,7 @@ const config = z.discriminatedUnion('kind', [
   z.strictObject({
     ...common,
     kind: z.literal('k3s'),
+    leaseSeconds,
     projectFiles: z.boolean().optional(),
     kubeconfig: file,
     binary: file,
@@ -114,6 +119,7 @@ export function runnerCatalog(ws: string, raw?: string): Target[] {
       item: {
         id: 'runtime:' + r.id,
         label: r.label,
+        ...(r.identityLabel && {identityLabel:r.identityLabel}),
         capability: 'read',
         method: 'profile_table',
         ready: true,

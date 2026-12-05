@@ -5,6 +5,7 @@ import { requireWorkbenchAccess, workbenchError } from '@/lib/workbench/access';
 import { historyCursors } from '@/lib/workbench/connections/history';
 import { connectionQuery } from '@/lib/workbench/connections/types';
 import { connectionDashboard } from '@/lib/workbench/connections/store';
+import { canManageBusiness } from '@/lib/workbench/connections/business-management';
 import { ConnectionsPanel } from './connections-panel';
 
 export const metadata = { title: '连接管理 · Shop Gate' };
@@ -28,8 +29,9 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
     canonical = '/workbench/connections?' + connectionQuery(access.workspaceId, cursors, tab);
     if (workspace_id) {
       const data = await connectionDashboard(access.workspaceId, cursors);
-      return <ConnectionsPanel key={access.workspaceId} workspaceId={access.workspaceId} actorId={access.actorId}
-        initial={data} cursors={cursors} tab={tab} />;
+      const canManage = await canManageBusiness(access);
+      return <>{canManage && <Link className="inline-block px-5 py-2 text-primary underline" href={'/workbench/connections/rules?'+new URLSearchParams({workspace_id:access.workspaceId})}>管理助手经营工具权限</Link>}<ConnectionsPanel canManageBusiness={canManage} key={access.workspaceId} workspaceId={access.workspaceId} actorId={access.actorId}
+        initial={data} cursors={cursors} tab={tab} /></>;
     }
   } catch (error) {
     return <div role="alert" className="space-y-2 p-6 text-sm"><p>{(await workbenchError(error).json()).message}</p>

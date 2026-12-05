@@ -146,7 +146,7 @@ export default async function LibraryPage({
           工作区技能分享
         </Link>
       )}
-      {editing && <AssetActions workspaceId={workspaceId} />}
+      {editing && <AssetActions key={workspaceId} workspaceId={workspaceId} />}
       <form
         action="/workbench/library"
         className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3"

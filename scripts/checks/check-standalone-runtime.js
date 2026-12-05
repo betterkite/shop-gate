@@ -16,6 +16,11 @@ function assertArtifact() {
     '.next/server',
     '.next/static',
     'public/generated/shopgate-tailwind.css',
+    'src/lib/workbench/documents/extract.py',
+    'src/lib/workbench/documents/read-pdf.mjs',
+    'node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
+    'node_modules/pdfjs-dist/cmaps/Adobe-GB1-UCS2.bcmap',
+    'node_modules/@napi-rs/canvas/geometry.js',
   ]) {
     if (!fs.existsSync(path.join(standalone, required))) {
       throw new Error(`standalone artifact is missing ${required}`);

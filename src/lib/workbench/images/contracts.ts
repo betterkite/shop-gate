@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ImageQuality } from '../model-defaults/contracts';
 
 export const maxReferenceBytes = 16 * 1024 * 1024;
 export const maxResultBytes = 8 * 1024 * 1024;
@@ -61,6 +62,8 @@ export type Plan = {
   prompt: string;
   size: ImageSize;
   model: string;
+  quality?: ImageQuality;
+  defaultsRevision?: number | null;
   provider: 'openai-images' | 'gateway-v1';
   upstreamId: string | null;
   estimateCents: number;

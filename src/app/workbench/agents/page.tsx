@@ -7,6 +7,8 @@ import { requireWorkbenchAccess, recheckWorkbenchActor, workbenchError, Workbenc
 import { AgentStudioError, capabilityLabels, pageSize, stageLabels, versionNumber, type AgentDefinition } from '@/lib/workbench/agents/contracts';
 import { pageOf, pageOffset } from '@/lib/workbench/agents/http';
 import { getDraft, listAgents, listAgentReleases, resolveAgentRelease } from '@/lib/workbench/agents/registry';
+import { newAgentDefaults } from '@/lib/workbench/model-defaults/store';
+import { compressionLabels } from '@/lib/workbench/model-defaults/contracts';
 import { agentTemplate } from '@/lib/workbench/agents/templates';
 import { stageRoutes, tokenBudget } from '@/lib/workbench/agents/stages';
 import { ConfigurationActions } from './configuration-actions';
@@ -19,12 +21,13 @@ const panel = 'rounded-xl border bg-card p-5 shadow-sm';
 const button = 'inline-flex items-center rounded-lg border px-3 py-2 text-sm font-medium hover:bg-accent';
 const fields: Record<keyof AgentDefinition, string> = {
   documentBindings: '绑定的本地资料版本', readConnections: '可读取的数据源', skills: '固定技能版本', modelConnections: '固定模型连接',
-  name: '名称', purpose: '用途', prompt: '系统提示词', model: '模型', maxTurns: '轮次上限', capabilities: '工具权限', stages: '阶段模型', budget: '运行预算',
+  compression: '上下文压缩策略', name: '名称', purpose: '用途', prompt: '系统提示词', model: '模型', maxTurns: '轮次上限', capabilities: '工具权限', stages: '阶段模型', budget: '运行预算',
 };
 
 function values(definition: AgentDefinition) {
   const budget = tokenBudget(definition);
   return { ...definition,
+    compression: compressionLabels[definition.compression ?? 'off'],
     documentBindings: definition.documentBindings?.map(p => p.id + ' · v' + p.version).sort().join('\n') || '无',
     skills: definition.skills?.map(p => p.id + ' · v' + p.version + ' · ' + p.digest).join('\n') || '无',
     modelConnections: definition.modelConnections?.map(p => p.model + ' · ' + p.id + ' · r' + p.revision).join('\n') || '无',
@@ -49,6 +52,7 @@ async function studio(query: Query, workspaceId: string, actorId: string) {
   const agents = pageOf(rows, offset);
   const creating = query.create === '1' && editable;
   const draft = creating ? undefined : query.agent_id ? await getDraft(workspaceId, query.agent_id) : agents.items[0];
+  const defaults = !draft && editable ? await newAgentDefaults({ workspaceId, actorId }) : undefined;
   const active = draft ? { agent_id: draft.id, offset: String(offset) } : {};
   const historyOffset = pageOffset(query.history_offset ?? null);
   const version = query.version ? versionNumber.parse(Number(query.version)) : undefined;
@@ -93,7 +97,7 @@ async function studio(query: Query, workspaceId: string, actorId: string) {
               href={href({ ...active, version: String(draft.latestVersion) })}>发布版本与测试</Link>}
           </nav>}
           {!release && <div className="mt-4"><Editor key={workspaceId + ':' + (draft?.id ?? query.template ?? 'new') + ':' + draft?.revision}
-            workspaceId={workspaceId} draft={draft} editable={editable} models={deployedModels()}
+            workspaceId={workspaceId} draft={draft} editable={editable} models={deployedModels()} defaults={defaults}
             template={creating ? agentTemplate(query.template) : undefined} /></div>}
           {release && draft && current && <>
             <div className="flex flex-wrap gap-2" aria-label="发布历史">

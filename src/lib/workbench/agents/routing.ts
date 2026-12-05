@@ -27,6 +27,7 @@ export type Attempt = {
   publicSnapshot?: ConnectionSnapshot;
 };
 type Hooks = {
+  prepareRequest?: (request: PiAgentModelRequest, attempt: Attempt) => Promise<PiAgentModelRequest>;
   beforeAttempt: (
     request: PiAgentModelRequest,
     attempt: Attempt,
@@ -80,7 +81,8 @@ export function prepareStage(route: StageRoute, getProvider: ProviderFactory) {
             attempt: ++attempt,
             ...(provider.publicSnapshot && { publicSnapshot: provider.publicSnapshot }),
           };
-          const actualRequest = { ...request, model };
+          const routed = { ...request, model };
+          const actualRequest = hooks.prepareRequest ? await hooks.prepareRequest(routed, attribution) : routed;
           const leaseSignal = await hooks.beforeAttempt(
             actualRequest,
             attribution,

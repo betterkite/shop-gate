@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeBoundReadTool } from './agent-tool';
 import { recheckWorkbenchActor, WorkbenchProblem } from '../access';
 import { agentReadBindings } from './store';
+import { beginBusinessRead, finishBusinessRead, permittedIds } from './business-rules';
 import { readConnection } from './runtime';
 
 vi.mock('../access', async (original) => ({
   ...(await original<typeof import('../access')>()),
   recheckWorkbenchActor: vi.fn(),
 }));
+vi.mock('./business-rules',()=>({assertDispatchGrant:vi.fn(),beginBusinessRead:vi.fn(),finishBusinessRead:vi.fn(),permittedIds:vi.fn()}));
 vi.mock('./store', () => ({ agentReadBindings: vi.fn() }));
 vi.mock('./runtime', () => ({ readConnection: vi.fn() }));
 
@@ -31,10 +33,13 @@ const source = (id: string) => ({
 describe('published Agent source permissions', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(permittedIds).mockResolvedValue([enabled]);
+    vi.mocked(beginBusinessRead).mockResolvedValue({mode:'read',id:'receipt-id',revision:1});
+    vi.mocked(finishBusinessRead).mockResolvedValue('succeeded');
     vi.mocked(agentReadBindings).mockResolvedValue([source(enabled), source(hidden)]);
   });
   it('lists only selected bindings and carries the read receipt into the answer', async () => {
-    const tool = makeBoundReadTool('space', 'owner', [enabled]);
+    const tool = makeBoundReadTool('space', 'owner', [enabled],'assistant',1);
     expect(await tool.execute({ action: 'list' }, operation)).toEqual({
       ok: true,
       data: { sources: [source(enabled)] },
@@ -52,10 +57,11 @@ describe('published Agent source permissions', () => {
       input: '周报',
       operationId: 'source-op',
       signal: operation.signal,
+      checkReadGrant:expect.any(Function),
     });
   });
   it('denies unselected, disabled and revoked sources before calling the adapter', async () => {
-    const tool = makeBoundReadTool('space', 'owner', [enabled]);
+    const tool = makeBoundReadTool('space', 'owner', [enabled],'assistant',1);
     const read = (id: string) => tool.execute({ action: 'read', id, input: '周报' }, operation);
     expect(await read(hidden)).toMatchObject({ ok: false });
     vi.mocked(agentReadBindings).mockResolvedValue([]);

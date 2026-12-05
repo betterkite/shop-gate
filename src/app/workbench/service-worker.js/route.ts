@@ -10,6 +10,36 @@ main{max-width:30rem;padding:2rem}h1{font-size:1.5rem}a{display:inline-block;pad
 // responses, RSC payloads, submitted requests and downloads remain browser-owned.
 const worker = `
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+async function deviceAction(action, endpoint, ids) {
+  const response = await fetch('/api/workbench/device-notifications', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, endpoint, ids })
+  });
+  return response.ok ? response.json() : null;
+}
+self.addEventListener('push', event => event.waitUntil((async () => {
+  const sub = await self.registration.pushManager.getSubscription();
+  if (!sub) return;
+  const result = await deviceAction('pending', sub.endpoint);
+  if (!result || !Array.isArray(result.items)) return;
+  const shown = [];
+  for (const item of result.items) {
+    const url = new URL(item.url, self.location.origin);
+    if (url.origin !== self.location.origin || !['/workbench/chat','/workbench/images'].includes(url.pathname)) continue;
+    await self.registration.showNotification(item.title, {
+      tag: 'shop-gate-task-' + item.id, data: { url: url.pathname + url.search }
+    });
+    shown.push(item.id);
+  }
+  if (shown.length) await deviceAction('ack', sub.endpoint, shown);
+})()));
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || '/workbench/inbox', self.location.origin);
+  if (url.origin === self.location.origin && url.pathname.startsWith('/workbench/')) {
+    event.waitUntil(self.clients.openWindow(url.href));
+  }
+});
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET' || request.mode !== 'navigate' || request.destination !== 'document') return;

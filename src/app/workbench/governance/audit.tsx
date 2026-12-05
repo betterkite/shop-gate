@@ -15,7 +15,8 @@ export function CheckReceipt({ id, ws }: { id: string; ws: string }) {
       });
       const body = await r.json();
       if (!r.ok) throw Error(body.message || '回执暂不可用。');
-      setFeedback(body.actualCents === null ? '服务商尚未返回可确认的费用。' : '已收到费用回执。');
+      setFeedback(body.manual ? '该请求已人工核销，服务商回执可在核销记录中查看。'
+        : body.actualCents === null ? '服务商尚未返回可确认的费用。' : '已收到费用回执。');
       router.refresh();
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : '核对失败。');

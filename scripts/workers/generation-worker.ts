@@ -15,6 +15,7 @@ import {
 import { PiAgentWorkerCapacitySession } from '../../src/lib/services/pi-agent-worker-capacity';
 import { PiAgentWorkerRegistrySession } from '../../src/lib/services/pi-agent-worker-registry';
 import { previewManager } from '../../src/lib/services/preview';
+import { reconcileStudioBuildUsage } from '../../src/lib/workbench/studio/build-accounting';
 import { QuotaExceededError } from '../../src/lib/quota';
 
 function positiveInteger(name: string, fallback: number, max: number): number {
@@ -168,6 +169,7 @@ async function executeJob(
 async function tick(workerLeaseOwner: string): Promise<number> {
   const now = Date.now();
   if (now >= nextPreviewReconcileAt) {
+    await reconcileStudioBuildUsage();
     nextPreviewReconcileAt = now + previewReconcileIntervalMs;
     const cleaned = await previewManager.reconcileOwnedPreviews();
     if (cleaned.length > 0) {

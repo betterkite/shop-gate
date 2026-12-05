@@ -81,6 +81,9 @@ function describe(e: Entry['payload']) {
         ' 次调用，第 ' +
         e.attempt +
         ' 次尝试' +
+        (e.imageInput === 'thumbnails' ? ' · 本次模型输入含获准缩略图' :
+          e.imageInput === 'text_route' ? ' · 此模型仅接收图片参考信息' :
+          e.imageInput === 'cost_limit' ? ' · 金额限额运行仅接收图片参考信息' : '') +
         (e.connection ? ' · 连接 ' + e.connection.connectionId + ' r' + e.connection.revision : '')
       );
     case 'context_compacted':

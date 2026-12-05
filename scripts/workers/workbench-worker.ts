@@ -8,6 +8,7 @@ import { tickContinuations } from '../../src/lib/workbench/chat/store';
 import { tickChat } from '../../src/lib/workbench/chat/runtime';
 import { tickEvaluations } from '../../src/lib/workbench/evaluations/runtime';
 
+import { reapEnvironmentInstances } from '../../src/lib/workbench/environments/instances';
 import { tickKnowledgeSync } from '../../src/lib/workbench/knowledge-sync/worker';
 import { tickImageReconciliation } from '../../src/lib/workbench/images/worker';
 import { tickInbound } from '../../src/lib/workbench/inbound/runtime';
@@ -15,7 +16,11 @@ import { tickInbound } from '../../src/lib/workbench/inbound/runtime';
 import { tickHooks } from '../../src/lib/workbench/hooks/runtime';
 import { tickChatRetention } from '../../src/lib/workbench/governance/retention';
 
+import { vapidConfig } from '../../src/lib/workbench/push/transport';
+import { tickDeviceNotifications } from '../../src/lib/workbench/push/store';
+
 const lanes = {
+  ...(vapidConfig() && { deviceNotifications: tickDeviceNotifications }),
   flows: tickFlows,
   automation: tickAutomation,
   evaluations: tickEvaluations,
@@ -25,6 +30,7 @@ const lanes = {
   },
   hooks: tickHooks,
   retention: tickChatRetention,
+  environments: reapEnvironmentInstances,
   knowledge: tickKnowledgeSync,
   images: tickImageReconciliation,
   inbound: tickInbound,
@@ -33,10 +39,17 @@ const stop = new AbortController();
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
 const once = process.argv.includes('--once');
 
+const scanIntervals: Readonly<Record<string, number>> = {
+  retention: 60_000,
+  knowledge: 30_000,
+  environments: 5_000,
+  deviceNotifications: 5_000,
+};
+
 async function poll(name: string, tick: () => Promise<unknown>) {
   let nextHeartbeat = 0;
   let nextScan = 0;
-  const interval = name === 'retention' ? 60_000 : name === 'knowledge' ? 30_000 : 0;
+  const interval = scanIntervals[name] ?? 0;
   let pollDelayMs = 1000;
   while (!stop.signal.aborted) {
     try {

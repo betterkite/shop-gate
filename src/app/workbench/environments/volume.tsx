@@ -25,8 +25,8 @@ type Result = {
 };
 const kind = { local: '本机', ssh: 'SSH 项目', k3s: 'K3s 容器' };
 const btn = 'rounded border px-3 py-1.5 text-sm';
-export function Volume({ ws, runners }: { ws: string; runners: Runner[] }) {
-  const [runner, setRunner] = useState(runners[0]?.id ?? ''),
+export function Volume({ ws, runners, requireSelection = false }: { ws: string; runners: Runner[]; requireSelection?: boolean }) {
+  const [runner, setRunner] = useState(requireSelection ? '' : (runners[0]?.id ?? '')),
     [files, setFiles] = useState<string[]>([]),
     [next, setNext] = useState<string | null>(null);
   const [visible, setVisible] = useState<Result | null>(null),
@@ -81,6 +81,7 @@ export function Volume({ ws, runners }: { ws: string; runners: Runner[] }) {
               setAttempted(false);
             }}
           >
+            {!runner && <option value="">请选择已授权环境</option>}
             {runners.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name} · {kind[r.kind]}

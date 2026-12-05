@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const stages = ['assignViewerInBrowser', 'bindConnectors', 'publishAgent', 'publishFlow', 'scheduleByBrowser',
   'durableTrigger', 'awaitHuman', 'refuseUnauthorized', 'approveInBrowser', 'verifyReceiptAfterReload',
-  'chatViaLoopback', 'mountedFiles', 'marketplaceReport', 'appStudio', 'responsiveNavigation'];
+  'chatViaLoopback', 'mountedFiles', 'marketplaceReport', 'appStudio', 'workspaceSettingsAndNodeHistory', 'responsiveNavigation'];
 
 async function readJson(root, file, fallback) {
   try { return JSON.parse(await readFile(path.join(root, file), 'utf8')); }

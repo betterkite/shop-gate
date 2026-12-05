@@ -152,7 +152,9 @@ export async function decideTurn(p: Place, decision: Decision) {
     const id = randomUUID(),
       seq = chat.turn_count + 1;
     await tx.$executeRaw`INSERT INTO workbench_chat_turns(id,workspace_id,actor_id,chat_id,seq,request_id,question,context,attachments)
-      SELECT ${id},workspace_id,actor_id,chat_id,${seq},${decision.requestId},question,context,attachments FROM workbench_chat_turns WHERE ${owner(p)}`;
+      SELECT ${id},workspace_id,actor_id,chat_id,${seq},${decision.requestId},question,context,
+        coalesce((SELECT jsonb_agg(ref - 'readPixels' ORDER BY ord) FROM jsonb_array_elements(attachments) WITH ORDINALITY AS picked(ref,ord)), '[]'::jsonb)
+      FROM workbench_chat_turns WHERE ${owner(p)}`;
     const payload: ChatEvent = {
       type: 'redo',
       originalId: p.id,

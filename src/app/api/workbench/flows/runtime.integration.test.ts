@@ -30,6 +30,7 @@ import { readConnection } from '@/lib/workbench/connections/runtime';
 import { cancelRun, claimNext, finishClaim, reviewNode } from '@/lib/workbench/flows/execution';
 import { enqueueFlow, getFlowOutcome, tickFlows } from '@/lib/workbench/flows/runtime';
 import { type listPendingReviews, getRun, lockedRun, publishFlow, rerunFlow, saveFlow } from '@/lib/workbench/flows/store';
+import { getNodeSession } from '@/lib/workbench/flows/node-session';
 import type { FlowNode } from '@/lib/workbench/flows/types';
 
 let db: PrismaClient;
@@ -121,6 +122,7 @@ describe.runIf(process.env.SHOPGATE_FLOWS_TEST_POSTGRES === '1')('flow routes an
       '20261205013103_workbench_images',
       '20261205113101_workbench_flow_jobs',
       '20261205131010_workbench_flow_service_scope',
+      '20261206020140_workbench_flow_attempts',
     ], { legacy: true });
     db = new PrismaClient({ datasourceUrl: fixtureDb.url });
     const profile = await db.permissionProfile.create({ data: {
@@ -523,6 +525,10 @@ describe.runIf(process.env.SHOPGATE_FLOWS_TEST_POSTGRES === '1')('flow routes an
       await drain();
       expect(execute.mock.calls.map(([input]) => input.operationId)).toEqual([id + ':analyst', id + ':analyst']);
       expect(await getFlowOutcome('team', id)).toEqual({ status: 'completed', output: '已入账' });
+      const { attempts } = await getNodeSession(team, id, 'analyst');
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]).toMatchObject({ attempt: 1, status: 'retried', context: '春季库存', output: null });
+      expect(attempts[1]).toMatchObject({ attempt: 2, status: 'completed', context: '春季库存', output: '已入账' });
     } finally { execute.mockReset(); }
   });
 

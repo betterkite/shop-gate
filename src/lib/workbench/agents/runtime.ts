@@ -1,9 +1,13 @@
 import { loadPublishedSkills, loadSkillInstructions } from '@/lib/workbench/library/skill-loading/runtime';
+import { workspaceContextManager } from '@/lib/workbench/model-defaults/context';
 import { makeBoundProvider } from '@/lib/workbench/model-connections/runtime';
+import { prepareVisionRequest } from '@/lib/workbench/chat/vision';
+import { imageInputMode } from './vision-input';
+import { makeChatDocumentTool } from '@/lib/workbench/chat/document-tool';
 import { clarificationTool, stageProjection } from '@/lib/workbench/chat/events/projection';
 import { cardSchema, maxRounds, type ChatEvent } from '@/lib/workbench/chat/events/contracts';
 import { PiAgentRunEngine } from '@/lib/agent/pi/run-engine';
-import type { PiAgentRunResult } from '@/lib/agent/types';
+import type { PiAgentModelRequest, PiAgentRunResult } from '@/lib/agent/types';
 import { recheckWorkbenchActor, WorkbenchProblem } from '@/lib/workbench/access';
 import { createQuotaService } from '@/lib/quota/service';
 import { AgentStudioError, identifier, limits, scopedInput, stageLabels, versionNumber, type AgentDefinition } from './contracts';
@@ -16,7 +20,8 @@ import {
   finishOrReplay, recordObservedUsage, reservationKey, stageOutcome, startOperation, type ExecutionInput,
 } from './operations';
 import { resolveAgentRelease } from './registry';
-import { prepareStage } from './routing';
+import { toolTrace, type AgentTrace } from './trace';
+import { prepareStage, type Attempt } from './routing';
 import { stageRoutes, tokenBudget } from './stages';
 
 export { resolveAgentRelease };
@@ -61,6 +66,14 @@ async function runStages(input: ExecutionInput, id: string, definition: AgentDef
     let budgetExceeded = false;
     let captureFailure: AgentStudioError | undefined;
     const chat = input.chat;
+    const record = input.recordTrace && (async (event: AgentTrace) => {
+      try { await input.recordTrace!(event); }
+      catch (error) {
+        captureFailure = new AgentStudioError(502, '节点子会话回执保存失败。');
+        captureFailure.cause = error;
+        throw captureFailure;
+      }
+    });
     const emit = chat && (async (event: ChatEvent) => {
       try { await chat.emit(event); }
       catch (error) {
@@ -73,7 +86,10 @@ async function runStages(input: ExecutionInput, id: string, definition: AgentDef
     let costFailure: WorkbenchProblem | undefined;
     let attemptOutputLimit = 0;
     let lastUsage: string | undefined;
+    const vision = stage === 'execution' && !input.skillTrial && chat?.visionClaim && input.chatTurnId
+      ? { workspaceId, actorId, turnId:input.chatTurnId, claimId:chat.visionClaim } : undefined;
     const provider = prepared.withHooks({
+      ...(vision && { prepareRequest: (request: PiAgentModelRequest, attempt: Attempt) => prepareVisionRequest(vision, request, attempt, capped) }),
       async beforeAttempt(request, attempt, inputBytes, costInputBytes) {
         await recheckWorkbenchActor(input.workspaceId, input.actorId, 'run');
         if (input.skillTrial) await recheckWorkbenchActor(input.workspaceId, input.actorId, 'edit');
@@ -103,8 +119,9 @@ async function runStages(input: ExecutionInput, id: string, definition: AgentDef
           budgetExceeded = error instanceof AgentBudgetError;
           throw error;
         }
+        await record?.({ kind: 'model', stage, turn, name: attempt.model, attempt: attempt.attempt });
         lastUsage = undefined;
-        await emit?.({ type:'model',stage,turn,model:attempt.model,attempt:attempt.attempt,connection:attempt.publicSnapshot });
+        await emit?.({ type:'model',stage,turn,model:attempt.model,attempt:attempt.attempt,connection:attempt.publicSnapshot,imageInput:imageInputMode(request) });
         return AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
       },
       async afterAttempt(usage, attempt) {
@@ -144,11 +161,15 @@ async function runStages(input: ExecutionInput, id: string, definition: AgentDef
     const toolDefinition = input.skillTrial ? { ...definition, capabilities: definition.capabilities.filter(
       name => name === 'search_context' || name === 'context_stats') } : definition;
     const tools = stage === 'execution' ? scopedTools(toolDefinition, input.context, input.workspaceId, input.actorId, input.agentId, input.version, capped ? id : undefined) : [];
+    if (stage === 'execution' && !input.skillTrial && chat?.attachmentClaim && input.chatTurnId) {
+      tools.push(makeChatDocumentTool({ workspaceId, actorId, turnId: input.chatTurnId, claimId: chat.attachmentClaim }));
+    }
     const allowCard = !input.skillTrial && stage === 'execution' && input.chat && input.chat.round < maxRounds && definition.capabilities.includes('request_clarification');
     if (allowCard) tools.push(clarificationTool());
     const engine = new PiAgentRunEngine({
       provider, model, maxTurns, maxTokens,
       tools, requireTerminalTool: false,
+      contextManager: workspaceContextManager(definition.compression, meter.budget.inputTokens, maxTokens),
       maxRunInputTokens: meter.budget.inputTokens - meter.inputTokens,
       maxRunPreparedInputTokens: meter.budget.inputTokens,
       maxToolCallsPerTurn: 2, maxTotalToolCalls: 6, maxTextCharsPerTurn: limits.output,
@@ -161,7 +182,11 @@ async function runStages(input: ExecutionInput, id: string, definition: AgentDef
         publicSummary: (text: string) => emit({ type:'thought',stage,turn,text }),
       } : undefined, temperature: prepared.route.temperature,
       reasoning: prepared.route.reasoningEffort ? { enabled: true, effort: prepared.route.reasoningEffort } : undefined, signal,
-    }, projection?.handle);
+    }, record ? async event => {
+      const trace = toolTrace(stage, event, tools);
+      if (trace) await record(trace);
+      await projection?.handle(event);
+    } : projection?.handle);
     if (costFailure) throw costFailure;
     if (captureFailure) throw captureFailure;
     await projection?.flush();

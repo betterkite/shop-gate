@@ -384,3 +384,9 @@ npm run check:production -- --env-file /secure/path/shopgate.env
 ### GitHub 账号登录
 
 在部署的私有环境中配置 `SHOPGATE_GITHUB_CLIENT_ID` 和 `SHOPGATE_GITHUB_CLIENT_SECRET`，在 GitHub OAuth App 登记公开站点地址加 `/api/auth/callback/github` 作为回调地址。重启网页服务后，已开通账号的成员可以先用原方式登录，再到账号安全页绑定 GitHub，以后可从登录页使用该账号进入。
+
+## 工作台设备通知
+
+在 HTTPS 部署中运行工作台后台 worker，并为 Web 服务和 worker 配置同一组 `SHOPGATE_WEB_PUSH_PRIVATE_KEY`（P-256 私钥 PEM）、`SHOPGATE_WEB_PUSH_CONTACT`（管理员联系地址，如 `mailto:ops@example.org`）和稳定的 `ENCRYPTION_KEY`。部署时先应用数据库迁移。私钥保存在部署密钥管理服务。
+
+用户登录后可在「工作台 → 收件箱」开启或关闭当前设备的任务通知。浏览器需要支持 Web Push，iOS 用户可从主屏幕打开已添加的工作台。每次提醒从当前登录账号读取，点击可返回相应的对话或商品图片。断开网络、浏览器权限或系统省电设置可能延迟提醒。未配置设备通知时仍可通过工作台查看任务。

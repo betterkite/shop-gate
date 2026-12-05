@@ -1,3 +1,4 @@
+import { environmentChat } from '../environments/instances';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
@@ -14,6 +15,8 @@ interface Claim extends Scope {
   token: string;
   chatId: string;
   inbound: boolean;
+  hasDocuments: boolean;
+  hasVision: boolean;
   agentId: string;
   version: number;
   question: string;
@@ -34,6 +37,8 @@ async function claim(): Promise<Claim | undefined> {
   )
   SELECT t.id,t.chat_id AS "chatId",t.claim_id AS token,t.workspace_id AS "workspaceId",t.actor_id AS "actorId",
     c.agent_id AS "agentId",c.version,t.question,t.context,t.attempts,
+    t.attachments @> '[{"kind":"file"}]'::jsonb AS "hasDocuments",
+    t.attachments @> '[{"kind":"reference","readPixels":true}]'::jsonb AS "hasVision",
     EXISTS (SELECT 1 FROM workbench_inbound_messages m JOIN workbench_inbound_routes r
       ON (r.channel_id,r.id)=(m.channel_id,m.route_id) WHERE m.id=t.request_id AND r.workspace_id=t.workspace_id
       AND r.actor_id=t.actor_id) AS inbound
@@ -124,7 +129,7 @@ async function runOne(execute: typeof executeAgentRelease) {
     round = snapshot?.round ?? 0;
     const context = await privateTurnContext(c);
     controller.signal.throwIfAborted();
-    const { text } = await execute({
+    const { text } = await environmentChat.run({workspaceId:c.workspaceId,actorId:c.actorId,chatId:c.chatId},() => execute({
       workspaceId: c.workspaceId,
       actorId: c.actorId,
       agentId: c.agentId,
@@ -133,9 +138,11 @@ async function runOne(execute: typeof executeAgentRelease) {
       context,
       chatTurnId: c.id,
       operationId: 'chat:' + c.id + (round ? ':clarify:' + round : ''),
-      ...(snapshot && { chat: { ...snapshot, emit: event => appendEvent(c, round, event) } }),
+      ...(snapshot && { chat: { ...snapshot,
+        ...(c.hasDocuments && { attachmentClaim:c.token }), ...(c.hasVision && { visionClaim:c.token }),
+        emit: event => appendEvent(c, round, event) } }),
       signal: controller.signal,
-    });
+    }));
     if (!text?.trim() || !text.isWellFormed() || text.includes('\0') || text.length > limits.output)
       throw new WorkbenchProblem(502, '智能体返回了无效回复。');
     return text;

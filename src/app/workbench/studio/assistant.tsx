@@ -2,13 +2,15 @@
 
 import Link from 'next/link';
 import { useRef, useState } from 'react';
-import { studioHref } from '@/lib/workbench/projects/contracts';
+import type { ModelPin } from '@/lib/workbench/model-connections/contracts';
 import { type Bundle } from '@/lib/workbench/studio/contracts';
 import { button, field, link, message, panel, primary, request } from './client';
 
 type Agent = { agentId: string; version: number; label: string };
 export function StudioAssistant({
   ws,
+  appId,
+  models,
   project,
   title,
   version,
@@ -16,6 +18,8 @@ export function StudioAssistant({
   canBuild,
 }: {
   ws: string;
+  appId: string;
+  models: ModelPin[];
   project: string | null;
   title: string;
   version: number;
@@ -33,6 +37,8 @@ export function StudioAssistant({
     [notice, setNotice] = useState(''),
     [target, setTarget] = useState('');
   const retry = useRef({ signature: '', id: '' });
+  const [modelId,setModelId] = useState('');
+  const model = models.find(m => m.id === modelId) ?? null;
   const agent = agents.find((a) => a.agentId + '/' + a.version === agentKey);
   const selected = bundle.files.filter((f) => paths.includes(f.path));
   const prompt =
@@ -74,17 +80,14 @@ export function StudioAssistant({
           setNotice('');
           setTarget('');
           try {
-            const signature = JSON.stringify([mode, project, agentKey, prompt]);
+            const signature = JSON.stringify([mode, appId, project, version, model, agentKey, prompt]);
             if (retry.current.signature !== signature) retry.current = { signature, id: crypto.randomUUID() };
             if (mode === 'build' && project && canBuild) {
-              await request(
-                '/api/chat/' +
-                  encodeURIComponent(project) +
-                  '/act?' +
-                  new URLSearchParams({ workspace_id: ws }),
-                { instruction: prompt, requestId: retry.current.id },
-              );
-              setTarget(studioHref(ws, project, { tab: 'editor' }));
+              await request('/api/workbench/studio/builds?' + new URLSearchParams({ workspace_id: ws }), {
+                requestId: retry.current.id, appId, base: version, instruction: question.trim(), paths, model,
+              });
+              window.dispatchEvent(new Event('studio-build-submitted'));
+              setTarget('#studio-build-history');
               setNotice('已提交到关联项目的生成队列。');
             } else if (mode === 'consult' && agent) {
               const result = await request<{ chatId: string }>(
@@ -129,6 +132,13 @@ export function StudioAssistant({
               <option value="consult">咨询工作空间智能体</option>
             </select>
           </label>
+          {mode === 'build' && <label className="grid gap-1 text-sm">
+            构建模型
+            <select className={field} value={modelId} onChange={e => setModelId(e.target.value)}>
+              <option value="">使用关联项目的部署模型</option>
+              {models.map(m => <option key={m.id} value={m.id}>{m.model} · 空间连接修订 {m.revision}</option>)}
+            </select>
+          </label>}
           {mode === 'consult' && (
             <div className="flex flex-wrap items-end gap-2">
               <label className="grid flex-1 gap-1 text-sm">

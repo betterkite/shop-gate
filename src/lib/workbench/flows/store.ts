@@ -141,7 +141,11 @@ export async function rerunFlow(actor: Actor, runId: string, idempotencyKey: str
 }
 
 export async function listRuns(workspaceId: string, offset: number) {
-  return prisma.$queryRaw<RunSummary[]>`SELECT ${runColumns} FROM ${runsJoined}
+  type ListedRun = RunSummary & { agentNodes: { id: string; name: string }[] };
+  return prisma.$queryRaw<ListedRun[]>`SELECT ${runColumns}, COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('id',n.node->>'id','name',n.node->>'name') ORDER BY n.pos)
+      FROM jsonb_array_elements(v.nodes) WITH ORDINALITY n(node,pos) WHERE n.node->>'kind'='agent'
+    ),'[]'::jsonb) AS "agentNodes" FROM ${runsJoined}
     WHERE r.workspace_id=${workspaceId} ORDER BY r.created_at DESC, r.id LIMIT 30 OFFSET ${offset}`;
 }
 export const reviewPageSize = 30;

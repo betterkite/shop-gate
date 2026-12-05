@@ -17,6 +17,9 @@ import { studioAccess } from '@/lib/workbench/studio/http';
 import { directory, readDraft, readShared } from '@/lib/workbench/studio/store';
 import { CreateApp } from './create';
 import { Editor, Shared } from './editor';
+import { BuildHistory } from './build-history';
+import { buildHistory } from '@/lib/workbench/studio/build-store';
+import { modelConnections } from '@/lib/workbench/model-connections/store';
 import { StudioAssistant } from './assistant';
 import { button, link, panel } from './client';
 
@@ -61,11 +64,13 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
       const data = await readDraft(h, s, q.id, q.version, q.offset);
       const canRun = await can(s, 'run');
       const canBuild = Boolean(
-        canRun &&
+        canEdit && canRun &&
         data.app.projectId &&
         (await allowed(h, 'agent.run', data.app.projectId)) &&
         (await can({ ...s, workspaceId: data.app.projectId }, 'run')),
       );
+      const models = canBuild ? (await modelConnections(s.workspaceId,true)).map(({id,revision,model}) => ({id,revision,model})) : [];
+      const builds = data.app.projectId ? await buildHistory(s,q.id,0) : null;
       return (
         <Editor
           key={[s.workspaceId, q.id, data.app.head, data.selected.version].join('/')}
@@ -76,16 +81,20 @@ export default async function StudioPage({ searchParams }: { searchParams: Promi
           canCreateProject={canEdit && canRun && !data.app.projectId && s.workspaceId === 'account:' + s.actorId && await allowed(h, 'project.create')}
           canDeliver={!s.workspaceId.startsWith('account:') && (await can(s, 'deliver'))}
           assistant={
-            canRun && (
+            <>{canRun && (
               <StudioAssistant
                 ws={s.workspaceId}
+                appId={q.id}
+                models={models}
                 project={data.app.projectId}
                 canBuild={canBuild}
                 title={data.selected.title}
                 version={data.selected.version}
                 bundle={data.selected.bundle}
               />
-            )
+            )}
+            {builds && <BuildHistory ws={s.workspaceId} appId={q.id} initial={builds} canBuild={canBuild}
+              inline={process.env.PI_AGENT_DISPATCH_MODE !== 'worker'} />}</>
           }
         />
       );

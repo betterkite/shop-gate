@@ -3,13 +3,14 @@ import { recheckWorkbenchActor, WorkbenchProblem } from '@/lib/workbench/access'
 import { AgentStudioError, limits } from '@/lib/workbench/agents/contracts';
 import { executeAgentRelease } from '@/lib/workbench/agents/runtime';
 import { readConnection } from '@/lib/workbench/connections/runtime';
+import { beginDatabaseRetry, recordAttemptEvent, recordAttemptInput } from './attempt-writes';
 import { FlowError } from './design';
 import { checkServiceRun } from './service-member';
 import { checkedOutput, claimNext, finishClaim, materials, ownsClaim, type Claim } from './execution';
 
 export { enqueueFlow, getFlowOutcome } from './store';
 
-async function execute(claim: Claim, signal: AbortSignal) {
+async function execute(claim: Claim, signal: AbortSignal, attempt: number) {
   const { run, node } = claim;
   if (run.serviceBinding) await checkServiceRun(run, run.serviceBinding);
   else await recheckWorkbenchActor(run.workspaceId, run.actorId, 'run');
@@ -21,7 +22,11 @@ async function execute(claim: Claim, signal: AbortSignal) {
     const context = node.dependsOn.length ? '任务输入\n' + run.input + '\n\n上游结果\n' + upstream : upstream;
     if (context.length > limits.context) throw new FlowError('任务输入与上游结果合计超过智能体上下文限制');
     const instruction = node.role ? '角色：' + node.role + '\n' + node.instruction : node.instruction;
-    const result = await executeAgentRelease({ ...scope, agentId: node.agentId, version: node.version, instruction, context });
+    await recordAttemptInput(claim, attempt, instruction, context);
+    const result = await executeAgentRelease({
+      ...scope, agentId: node.agentId, version: node.version, instruction, context,
+      recordTrace: event => recordAttemptEvent(claim, attempt, event),
+    });
     return checkedOutput(result.text);
   }
   if (node.kind === 'connector') {
@@ -32,14 +37,15 @@ async function execute(claim: Claim, signal: AbortSignal) {
 }
 
 async function executeClaim(claim: Claim, signal: AbortSignal) {
-  try { return await execute(claim, signal); }
+  try { return await execute(claim, signal, 1); }
   catch (error) {
     // The real agent ledger keys admission and settlement by run + node. A
     // rolled-back admission can start, and a committed result can be settled,
     // under the same operation ID. Leave ambiguous adapter errors to review.
     if (claim.node.kind !== 'agent' || !(error instanceof Prisma.PrismaClientKnownRequestError) ||
       !(error.code === 'P2034' || (error.code === 'P2010' && ['40001','40P01'].includes(String(error.meta?.code))))) throw error;
-    return execute(claim, signal);
+    await beginDatabaseRetry(claim);
+    return execute(claim, signal, 2);
   }
 }
 

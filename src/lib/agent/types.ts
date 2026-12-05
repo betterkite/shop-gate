@@ -109,6 +109,8 @@ export type PiAgentModelEvent =
       type: 'response_start';
       responseId: string;
       model: string;
+      /** True when the transport substituted the requested model for a missing wire identity. */
+      modelInferred?: boolean;
     }
   | {
       type: 'text_delta';

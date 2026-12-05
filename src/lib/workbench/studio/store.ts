@@ -87,7 +87,14 @@ export async function readShared(h: Headers, s: Scope, share: string) {
   return { title: row.title, version: row.version, bundle: bundleSchema.parse(row.bundle) };
 }
 
-async function insertVersion(
+/** Call after locking the draft. A concurrent build may have saved a detached result. */
+export async function nextVersion(tx: Tx, s: Scope, id: string) {
+  const [row] = await tx.$queryRaw<{ next: number }[]>`SELECT MAX(version)+1 AS next
+    FROM workbench_studio_versions WHERE workspace_id=${s.workspaceId} AND app_id=${id}`;
+  return row.next;
+}
+
+export async function insertVersion(
   tx: Tx,
   s: Scope,
   id: string,
@@ -161,7 +168,7 @@ export async function mutate(h: Headers, s: Scope, c: Command) {
     if (locked.projectId !== current.projectId) throw conflict();
     if (c.action === 'save' || c.action === 'restore' || c.action === 'import') {
       if (locked.head !== c.base || locked.head !== current.head) throw conflict();
-      const next = locked.head + 1;
+      const next = await nextVersion(tx, s, c.id);
       const value =
         c.action === 'save'
           ? { title: c.title, bundle: c.bundle, source: current.source }

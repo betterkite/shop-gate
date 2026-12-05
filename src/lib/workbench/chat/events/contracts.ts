@@ -70,6 +70,7 @@ export type ChatEvent =
       model: string;
       attempt: number;
       connection?: PublicModelSnapshot;
+      imageInput?: 'thumbnails' | 'text_route' | 'cost_limit';
     }
   | { type: 'text' | 'thought'; stage: AgentStage; turn: number; text: string }
   | { type: 'outcome'; sha256: string }
@@ -98,6 +99,10 @@ export type EventPage = {
   version: number;
 };
 export type ChatExecution = {
+  /** Worker-issued lease for this turn's explicitly selected original files. */
+  attachmentClaim?: string;
+  /** Issued only for a turn with an explicit thumbnail grant. */
+  visionClaim?: string;
   emit: (event: ChatEvent) => Promise<void>;
   round: number;
   answers: { card: Card; values: string[] }[];

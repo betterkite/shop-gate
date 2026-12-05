@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import { qualityLabels } from '@/lib/workbench/model-defaults/contracts';
 import { Button } from '@/components/ui/button';
 import { assetHref, money, purposes, type Plan } from '@/lib/workbench/images/contracts';
 
@@ -54,7 +55,8 @@ export function PlanPanel({
       </header>
       <p className="text-sm">
         {plan.provider === 'openai-images' ? 'OpenAI Images' : '工作区图像网关'} · {plan.model} ·{' '}
-        {plan.size.replace('x', ' × ')} · 1 张
+        {plan.size.replace('x', ' × ')} · 画质 {qualityLabels[plan.quality ?? (plan.provider === 'openai-images' ? 'low' : 'provider')]} · 1 张
+        {plan.defaultsRevision ? ' · 空间配置 r' + plan.defaultsRevision : ''}
       </p>
       {plan.parentId && (
         <figure className="space-y-1">

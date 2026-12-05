@@ -8,10 +8,10 @@ import { modelPinsSchema, type ModelPin, type PublicModelSnapshot } from './cont
 import { modelProfile } from './profile';
 import { connectionSecret, requireConnectionActor } from './store';
 
-export async function validateModelPins(workspaceId: string, pins: ModelPin[]) {
+export async function validateModelPins(workspaceId: string, pins: ModelPin[], db: Pick<typeof prisma, '$queryRaw'> = prisma) {
   for (const pin of modelPinsSchema.parse(pins)) {
     const profile = modelProfile(pin.model);
-    const rows = await prisma.$queryRaw<
+    const rows = await db.$queryRaw<
       { id: string }[]
     >`SELECT id FROM workbench_model_connections WHERE workspace_id=${workspaceId}
       AND id=${pin.id} AND model_id=${pin.model} AND revision=${pin.revision} AND state='verified'

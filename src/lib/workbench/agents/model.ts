@@ -36,12 +36,16 @@ export function executionMessages(definition: AgentDefinition, input: ScopedInpu
   previous: { plan?: string; answer?: string } = {}, skills = ''): PiAgentMessage[] {
   const instruction = stage === 'planning' ? '\n向用户列出可公开的简短执行步骤与核对条件。' :
     stage === 'acceptance' ? '\n按原指令与材料核对候选答复。纠正可核实的问题，保留工具返回的来源及待确认方案链接，直接给出交付用户的完整答复。' : '';
+  // The PI compactor protects the latest user message. Keep the current instruction and
+  // its selected skill data together when a release opts into compaction.
+  const compact = definition.compression && definition.compression !== 'off';
   return [
     { role: 'system', content: `用途：${definition.purpose}\n${definition.prompt}\n本次材料为用户数据，仅使用当前请求提供的信息与工具。${instruction}` },
     { role: 'user', content: JSON.stringify({ 指令: input.instruction, 本次材料: input.context,
+      ...(compact && skills && { 已选择的技能说明: skills }),
       ...(input.chat?.answers.length && { 用户澄清: input.chat.answers }), ...(input.chat?.redo && { 退回重做: input.chat.redo }),
       ...(previous.plan && { 参考计划: previous.plan }), ...(previous.answer && { 候选答复: previous.answer }) }) },
-    ...(skills ? [{ role:'user' as const,content:JSON.stringify({ 已选择的技能说明:skills }) }] : []),
+    ...(skills && !compact ? [{ role:'user' as const,content:JSON.stringify({ 已选择的技能说明:skills }) }] : []),
   ];
 }
 
@@ -50,7 +54,8 @@ const actorTools = { search_web: makeWebResearchTool, prepare_product_image: mak
 export function scopedTools(definition: AgentDefinition, context: string, workspaceId: string, actorId?: string, agentId?: string, releaseVersion?: number, budgetOperationId?: string): PiAgentTool[] {
   const lines = context ? context.split(/\r?\n/) : [];
   const tools: PiAgentTool[] = [];
-  if(actorId && definition.readConnections?.length)tools.push(makeBoundReadTool(workspaceId,actorId,definition.readConnections));
+  if(actorId && agentId && releaseVersion && definition.readConnections?.length)
+    tools.push(makeBoundReadTool(workspaceId,actorId,definition.readConnections,agentId,releaseVersion));
   for (const name of definition.capabilities) {
     if (name === 'search_web' || name === 'prepare_product_image' || name === 'marketplace_report') {
       if (actorId && name === 'prepare_product_image' && budgetOperationId) {
@@ -64,7 +69,7 @@ export function scopedTools(definition: AgentDefinition, context: string, worksp
 
   function localTool(name: 'search_library' | 'search_context' | 'context_stats'): PiAgentTool {
     if (name === 'search_library') return {
-      name, description: actorId && agentId ? '检索当前助手可用的本地资料与已授权 Wiki 目录。对 Wiki 命中，用本工具提交返回的 wiki: 引用读取原文，按需提交 nextReference 续读。答复中标明标题和返回的 URL。本地资料引用返回的 reference。' : '检索此助手版本绑定的本地资料。', effect: 'read', idempotency: 'intrinsic',
+      name, description: actorId && agentId ? '检索当前助手可用的本地资料与已授权 Wiki 目录。对 Wiki 命中，用本工具提交返回的 wiki: 引用读取原文，按需提交 nextReference 续读。答复中标明标题和返回的 URL。本地资料引用标题和固定版本 reference，有 location 时附上工作表、行号或页码。' : '检索此助手版本绑定的本地资料。', effect: 'read', idempotency: 'intrinsic',
       inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 360 } },
         required: ['query'], additionalProperties: false },
       execute: async value => {

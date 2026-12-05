@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db/client';
 import { createTransactionalQuotaService, QuotaError } from '@/lib/quota/service';
 import { recheckWorkbenchActor } from '@/lib/workbench/access';
+import { createInstance, finishInstance, monitorInstance } from '../environments/instances';
 import { prepareRemoteRead, sendRemote } from './adapters';
 import { catalogFor, ConnectionError, deliveryUnknown } from './catalog';
 import { boundTarget, lockedBinding, type Tx } from './store';
@@ -10,6 +11,7 @@ import type { Action, Health } from './types';
 export { listConnectionChoices } from './store';
 
 interface Scope {
+  checkReadGrant?: (tx:Tx)=>Promise<void>;
   workspaceId: string; actorId: string; connectionId: string; signal: AbortSignal; operationId: string;
 }
 interface Operation {
@@ -33,6 +35,7 @@ async function claim(scope: Scope, kind: Action, input: string) {
     const binding = await lockedBinding(tx, scope.workspaceId, scope.connectionId);
     if (!binding.enabled) throw new ConnectionError(409, 'BINDING_DISABLED', '连接已停用。');
     const target = boundTarget(binding, targets);
+    if (kind==='read' && scope.checkReadGrant) await scope.checkReadGrant(tx);
     if (kind !== 'discover' && target.item.capability !== kind)
       throw new ConnectionError(422, 'CAPABILITY_MISMATCH', '此绑定未授权所需能力。');
     if (kind === 'deliver' && target.item.adapter === 'wxwork' && Buffer.byteLength(input) > 2048)
@@ -86,6 +89,7 @@ async function claim(scope: Scope, kind: Action, input: string) {
       await finish(tx, scope, id, 'succeeded', 'healthy', result);
       return { done: true as const, result };
     }
+    if (kind === 'read' && target.runner) await createInstance(tx,scope,id,target);
     return { done: false as const, id, target, read };
   });
 }
@@ -103,6 +107,27 @@ async function execute(scope: Scope, kind: Action, input: string) {
 
   const { id, target } = claimed;
   const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(10000)]);
+  if (kind === 'read' && target.runner && claimed.read) {
+    const reader=claimed.read;
+    let value:string|null=null;
+    let failure:unknown;
+    try {
+      value=await monitorInstance(id,signal,watched=>reader(watched,fetch));
+      await recheckWorkbenchActor(scope.workspaceId,scope.actorId,'run');
+    } catch(error) { failure=error; }
+    const state=await prisma.$transaction(async tx=>{
+      const current=await lockedBinding(tx,scope.workspaceId,scope.connectionId);
+      const authorized=current.enabled && catalogFor(scope.workspaceId).some(t=>t.item.ready &&
+        t.item.id===current.catalog_id && t.revision===current.revision);
+      const status=await finishInstance(tx,id,!failure && authorized && value!==null && !signal.aborted);
+      if (status) await finish(tx,scope,id,status==='succeeded'?'succeeded':'failed',
+        status==='succeeded'?'healthy':'failed',status==='succeeded'?value:null);
+      return status;
+    });
+    if (state==='succeeded' && value!==null) return value;
+    if (failure instanceof ConnectionError && state==='failed') throw failure;
+    throw new ConnectionError(409,'ENVIRONMENT_INTERRUPTED','运行实例已中止、到期或失去授权，请查看实例记录。');
+  }
   let result: string;
   try {
     signal.throwIfAborted();

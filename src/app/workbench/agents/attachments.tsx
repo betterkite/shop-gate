@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useWorkspaceRoute } from '@/components/workbench/navigation-access';
 import type { AgentDefinition } from '@/lib/workbench/agents/contracts';
 import { stageRoutes } from '@/lib/workbench/agents/stages';
 import type { SkillPin } from '@/lib/workbench/library/skill-loading/contracts';
@@ -16,6 +17,7 @@ export function AgentAttachments({
   definition: AgentDefinition;
   onChange(value: AgentDefinition): void;
 }) {
+  const canManageModels = useWorkspaceRoute('/workbench/model-connections');
   const [offset, setOffset] = useState(0),
     [next, setNext] = useState<number | null>(null);
   const [items, setItems] = useState<(SkillPin & { label: string })[]>([]);
@@ -146,12 +148,12 @@ export function AgentAttachments({
               使用工作区连接 · {b.model} · r{b.revision}
             </label>
           ))}
-        <Link
+        {canManageModels && <Link
           className="text-sm text-primary underline"
           href={'/workbench/model-connections?' + new URLSearchParams({ workspace_id: workspaceId })}
         >
           管理模型连接
-        </Link>
+        </Link>}
       </fieldset>
       {error && <p role="alert">{error}</p>}
     </div>

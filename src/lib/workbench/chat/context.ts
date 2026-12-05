@@ -15,7 +15,8 @@ function attachmentContext(materials: AttachmentMaterial[]) {
   const perFile = Math.floor(4700 / Math.max(1, materials.length));
   return materials.map(m => {
     const meta = { kind: m.kind, id: m.id, name: m.name, mime: m.mime,
-      ...(m.kind === 'reference' && { referenceId: m.id, width: m.width, height: m.height }) };
+      ...(m.kind === 'reference' && { referenceId: m.id, width: m.width, height: m.height,
+        visualAccess: '仅在本次请求另附缩略图时可以识图，否则请说明仅有参考编号和尺寸。' }) };
     if (m.excerpt === undefined) return meta;
     const points = [...m.excerpt];
     let lo = 0, hi = points.length;

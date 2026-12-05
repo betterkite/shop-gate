@@ -51,6 +51,7 @@ export function RunPanel({ workspaceId, actorId, canRun, run }: Props) {
       <div className="flex flex-wrap items-center gap-2">
         {canRun && <button disabled={busy} className={terminal ? primary : btn + ' text-destructive'}
           onClick={() => action(terminal ? 'rerun' : 'cancel')}>{terminal ? '按原版本重新运行' : '取消运行'}</button>}
+        {run.rerunOf && <Link className={btn} href={href(workspaceId, { run_id: run.rerunOf })}>查看上次运行</Link>}
         <Link className={btn} href={href(workspaceId,{ flow_id: run.flowId })}>查看流程</Link>
         {run.rerunOf && <Link className={btn} href={href(workspaceId,{ run_id: run.rerunOf })}>原运行记录</Link>}
       </div>
@@ -68,6 +69,7 @@ export function RunPanel({ workspaceId, actorId, canRun, run }: Props) {
               <span className="text-sm text-primary">{states[progress.status]}</span></div>
             <p className={caption}>{kinds[node.kind]} · {dependencies.length ? '依赖 ' + dependencies.map(n => n.name).join('、') : '直接使用任务输入'}</p>
             {node.kind === 'agent' && <p className={caption}>{node.role && node.role + ' · '}智能体 {node.agentId} · v{node.version}</p>}
+            {node.kind === 'agent' && <Link className={btn} href={href(workspaceId, { run_id: run.id, node_id: node.id })}>查看节点子会话</Link>}
             {node.kind === 'connector' && <p className={caption}>连接 {node.connectionId}</p>}
             {(node.kind === 'review' || node.kind === 'agent') && <p className="whitespace-pre-wrap text-sm">{node.instruction}</p>}
             {node.kind === 'review' && <p className={caption}>{node.assignee ? '指定成员 ' + node.assignee : '由有运行权限的成员审批'}</p>}

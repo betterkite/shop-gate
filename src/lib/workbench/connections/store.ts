@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
 import { catalogFor, resolveCatalog, ConnectionError, type Target } from './catalog';
+import { businessAdapter, requireBusinessManager } from './business-management';
 import { connectionHistory } from './history';
 import {
   type ConnectionCursors,
@@ -67,7 +68,8 @@ export async function agentReadBindings(workspaceId: string) {
         b.capability === 'read' &&
         ['data', 'openapi', 'mcp', 'table-runner'].includes(b.adapter),
     )
-    .map(({ id, name, catalogId, method, arguments: args, openapi, adapter }) => ({
+    .map(({ id, name, catalogId, method, arguments: args, openapi, adapter, identityLabel }) => ({
+      ...(identityLabel && {identityLabel}),
       id,
       name,
       catalogId,
@@ -121,6 +123,7 @@ export async function bindConnection(
   const target = targets.find((t) => t.item.id === catalogId);
   if (!target?.item.ready)
     throw new ConnectionError(422, 'TARGET_UNAVAILABLE', '当前工作区没有可绑定的此项目标。');
+  if (businessAdapter(target.item.adapter)) await requireBusinessManager({workspaceId,actorId});
   if (target.operation && target.revision !== expectedRevision)
     throw new ConnectionError(409, 'CATALOG_CHANGED', '操作定义已更新，请刷新目录后重新选择。');
   return prisma.$transaction(async (tx) => {
@@ -148,10 +151,14 @@ export function boundTarget(row: BindingRow, targets: Target[]) {
   return target;
 }
 
-export async function setConnectionEnabled(workspaceId: string, connectionId: string, enabled: boolean) {
+export async function setConnectionEnabled(workspaceId: string, connectionId: string, enabled: boolean, actorId?:string) {
   const targets = catalogFor(workspaceId);
   return prisma.$transaction(async (tx) => {
     const row = await lockedBinding(tx, workspaceId, connectionId);
+    if (businessAdapter(row.adapter)) {
+      if(!actorId) throw new ConnectionError(403,'MANAGER_REQUIRED','请由空间负责人管理经营工具。');
+      await requireBusinessManager({workspaceId,actorId});
+    }
     if (enabled) boundTarget(row, targets);
     await tx.$executeRaw`UPDATE workbench_connections SET enabled = ${enabled} WHERE workspace_id = ${workspaceId} AND id = ${connectionId}`;
     return viewBinding({ ...row, enabled }, targets);

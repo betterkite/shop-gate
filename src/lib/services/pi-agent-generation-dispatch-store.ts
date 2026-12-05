@@ -335,7 +335,7 @@ export async function enqueuePiAgentGenerationJob(input: {
   selectedModel?: string | null;
   executionEnvelope?: unknown;
   maxAttempts?: number;
-}): Promise<AgentGenerationJob> {
+}, transaction?: DispatchTransaction): Promise<AgentGenerationJob> {
   assertIdentifier(input.projectId, "projectId");
   assertIdentifier(input.requestId, "requestId");
   const envelope = normalizeEnvelope(
@@ -357,7 +357,7 @@ export async function enqueuePiAgentGenerationJob(input: {
     );
   }
 
-  return prisma.$transaction(async (tx) => {
+  const write = async (tx: DispatchTransaction) => {
     const existing = await lockJob(tx, input.projectId, input.requestId);
     if (existing) {
       if (existing.instructionHash !== hash) {
@@ -425,7 +425,8 @@ export async function enqueuePiAgentGenerationJob(input: {
       },
     });
     return created;
-  });
+  };
+  return transaction ? write(transaction) : prisma.$transaction(write);
 }
 
 export async function claimPiAgentGenerationJob(input: {
@@ -672,8 +673,8 @@ export async function finishPiAgentGenerationJob(input: {
   errorCode?: string | null;
   errorMessage?: string | null;
   fence?: PiAgentGenerationDispatchFence;
-}): Promise<AgentGenerationJob> {
-  return prisma.$transaction(async (tx) => {
+}, transaction?: DispatchTransaction): Promise<AgentGenerationJob> {
+  const write = async (tx: DispatchTransaction) => {
     const now = await databaseNow(tx);
     const current = await lockJob(tx, input.projectId, input.requestId);
     if (!current) {
@@ -749,7 +750,8 @@ export async function finishPiAgentGenerationJob(input: {
     return tx.agentGenerationJob.findUniqueOrThrow({
       where: { id: current.id },
     });
-  });
+  };
+  return transaction ? write(transaction) : prisma.$transaction(write);
 }
 
 export async function cancelPiAgentGenerationJob(input: {

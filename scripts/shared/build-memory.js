@@ -6,7 +6,10 @@ const smallBuildHost = memoryMiB <= 8192;
 function compilerNodeOptions(options = '', largeHostHeapMiB) {
   const defaults = [];
   // Keep the full type graph, with room for the compiler's native allocations.
-  const heap = smallBuildHost ? Math.max(128, Math.min(2624, memoryMiB - 128)) : largeHostHeapMiB;
+  // Reserve at least 640 MiB for the parent and native allocations before
+  // giving the production type checker more room on 3.5–8 GiB hosts.
+  const smallHostCap = Math.max(2624, Math.min(3008, memoryMiB - 640));
+  const heap = smallBuildHost ? Math.max(128, Math.min(smallHostCap, memoryMiB - 128)) : largeHostHeapMiB;
   if (heap && !/--max[-_]old[-_]space[-_]size(?:=|\s)/.test(options)) {
     defaults.push('--max-old-space-size=' + heap);
   }

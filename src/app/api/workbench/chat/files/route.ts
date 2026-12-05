@@ -25,7 +25,7 @@ export async function POST(req: Request) {
       throw new WorkbenchProblem(422, '文件名无效。');
     }
     const bytes = await readLimited(req.body, maxChatFileBytes);
-    return Response.json(await saveChatFile(scope, name, bytes), { status: 201, headers });
+    return Response.json(await saveChatFile(scope, name, bytes, req.signal), { status: 201, headers });
   } catch (error) {
     return workbenchError(error);
   }

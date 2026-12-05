@@ -9,6 +9,7 @@ import {
 } from '@/lib/workbench/agents/catalog';
 import { limits, stageLabels, type AgentDefinition, type AgentStage } from '@/lib/workbench/agents/contracts';
 import { stageRoutes, tokenBudget } from '@/lib/workbench/agents/stages';
+import { compression, compressionLabels } from '@/lib/workbench/model-defaults/contracts';
 import { field } from './client';
 
 type RouteSettings = {
@@ -60,7 +61,11 @@ export function ModelSettings({
       else delete configured[stage];
     }
     const minTurns = 1 + Number(Boolean(configured.planning)) + Number(Boolean(configured.acceptance));
-    onChange({ ...definition, stages: configured, model, maxTurns: Math.max(minTurns, definition.maxTurns) });
+    const nextDefinition = { ...definition, stages: configured, model, maxTurns: Math.max(minTurns, definition.maxTurns) };
+    const used = new Set(stageRoutes(nextDefinition).flatMap((route) => [route.model, route.fallback]));
+    if (nextDefinition.modelConnections)
+      nextDefinition.modelConnections = nextDefinition.modelConnections.filter((pin) => used.has(pin.model));
+    onChange(nextDefinition);
   }
 
   return (
@@ -69,6 +74,13 @@ export function ModelSettings({
       <p className="text-xs font-normal text-muted-foreground">
         规划产生参考步骤，执行可调用已授权工具，验收核对候选答复并输出最终结果。每个已启用阶段至少占一轮。
       </p>
+      <label className="block">
+        上下文压缩策略
+        <select className={field} value={definition.compression ?? 'off'}
+          onChange={(e) => onChange({ ...definition, compression: compression.parse(e.target.value) })}>
+          {compression.options.map((key) => <option key={key} value={key}>{compressionLabels[key]}</option>)}
+        </select>
+      </label>
       {stages.map((stage) => {
         const route = routes.find((item) => item.stage === stage);
         return (

@@ -16,8 +16,9 @@ const common = {
   endpointRef: z.string().regex(/^SHOPGATE_WB_DEST_[A-Z0-9_]{1,80}$/),
 };
 const credentialRef = z.string().regex(/^SHOPGATE_WB_TOKEN_[A-Z0-9_]{1,80}$/).optional();
+const identityLabel = z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} _.-]+$/u).optional();
 const read = {
-  ...common, method: z.enum(readMethods),
+  ...common, identityLabel, method: z.enum(readMethods),
   credentialRef,
 };
 const readGrant = z.strictObject({
@@ -27,13 +28,13 @@ const readGrant = z.strictObject({
   responseFields: z.array(z.string().refine(safeField)).min(1).max(16),
 });
 const openapi = z.strictObject({
-  ...common, adapter: z.literal('openapi'), capability: z.literal('read'), credentialRef,
+  ...common, identityLabel, adapter: z.literal('openapi'), capability: z.literal('read'), credentialRef,
   descriptionRef: z.string().regex(/^SHOPGATE_WB_SPEC_[A-Z0-9_]{1,80}$/),
   operations: z.array(readGrant).min(1).max(24).refine(ops => new Set(ops.map(op => op.operationId)).size === ops.length),
 });
 const manifest = z.array(z.union([
   openapi,
-  z.strictObject({...common,adapter:z.literal('mcp'),method:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,100}$/),credentialRef,
+  z.strictObject({...common,identityLabel,adapter:z.literal('mcp'),method:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,100}$/),credentialRef,
     arguments:allowedArguments}),
   z.strictObject({ ...common, adapter: z.literal('brave-search'), method: z.literal('search_web'), credentialRef: credentialRef.unwrap() }),
   z.strictObject({ ...read, adapter: z.enum(['data', 'mcp']) }),
@@ -97,6 +98,7 @@ export function resolveCatalog(workspaceId: string, env: Readonly<Record<string,
     const token = tokenRef ? env[tokenRef]?.trim() : undefined;
     const method = 'method' in row ? row.method : 'send_text';
     const validToken = !tokenRef || Boolean(token && /^[\x21-\x7e]{1,4096}$/.test(token));
+    const identity = 'identityLabel' in row && row.identityLabel ? {identityLabel:row.identityLabel} : {};
     if (row.adapter === 'openapi') {
       const { operations, diagnostics } = inspectDescription(env[row.descriptionRef], row.operations);
       if (!url || !validToken) diagnostics.push('服务地址或访问凭据尚未就绪。');
@@ -104,10 +106,10 @@ export function resolveCatalog(workspaceId: string, env: Readonly<Record<string,
       for (const op of operations) {
         const grant = row.operations.find(g => g.operationId === op.operationId)!;
         const operation = { ...op, responseFields: grant.responseFields };
-        const revision = createHash('sha256').update(JSON.stringify([row.endpointRef, url, tokenRef, operation])).digest('hex');
+        const revision = createHash('sha256').update(JSON.stringify([row.endpointRef, url, tokenRef, operation,...(identity.identityLabel?[identity.identityLabel]:[])])).digest('hex');
         const id = 'oa:' + createHash('sha256').update(JSON.stringify([row.id, op.operationId])).digest('hex').slice(0, 40);
         targets.push({ revision, url, token, operation, item: {
-          id, label: row.label + ' · ' + (grant.label ?? op.operationId), method: op.operationId,
+          ...identity, id, label: row.label + ' · ' + (grant.label ?? op.operationId), method: op.operationId,
           adapter: 'openapi', capability: 'read', ready: Boolean(url) && validToken,
           openapi: { serviceId: row.id, path: op.path, revision,
             parameters: op.parameters.map(({ name, location, type, required }) => ({ name, location, type, required })) },
@@ -115,8 +117,8 @@ export function resolveCatalog(workspaceId: string, env: Readonly<Record<string,
       }
       continue;
     }
-    const revision = createHash('sha256').update(JSON.stringify([row.adapter, method, row.endpointRef, url, tokenRef, ...('arguments' in row?[row.arguments]:[])])).digest('hex');
-    targets.push({ ...('arguments' in row && {arguments:row.arguments}), item: { id: row.id, label: row.label, adapter: row.adapter, method,
+    const revision = createHash('sha256').update(JSON.stringify([row.adapter, method, row.endpointRef, url, tokenRef, ...('arguments' in row?[row.arguments]:[]),...(identity.identityLabel?[identity.identityLabel]:[])])).digest('hex');
+    targets.push({ ...('arguments' in row && {arguments:row.arguments}), item: { ...identity, id: row.id, label: row.label, adapter: row.adapter, method,
       ...('arguments' in row && {arguments:row.arguments}),
       capability: 'method' in row ? 'read' : 'deliver', ready: Boolean(url) && validToken }, revision, url, token });
   }

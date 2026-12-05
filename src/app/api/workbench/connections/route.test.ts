@@ -48,7 +48,7 @@ describe('connection routes', () => {
     expect((await bind(request('POST', { catalog_id: 'inventory' }))).status).toBe(200);
     expect(f.bindConnection).toHaveBeenCalledWith('workspace', 'member', 'inventory', undefined);
     expect((await PATCH(request('PATCH', { enabled: false }), ctx(''))).status).toBe(200);
-    expect(f.setConnectionEnabled).toHaveBeenCalledWith('workspace', 'bound', false);
+    expect(f.setConnectionEnabled).toHaveBeenCalledWith('workspace', 'bound', false, 'member');
     expect(f.requireWorkbenchAccess).toHaveBeenCalledWith(expect.any(Headers), 'workspace', 'edit');
   });
   it.each(['read', 'discover', 'deliver'])('checks permission before dispatching %s', async action => {

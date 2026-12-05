@@ -6,10 +6,15 @@ export const maxChatFileBytes = 1024 * 1024;
 export const documentMimes = {
   txt: 'text/plain',
   csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  pdf: 'application/pdf',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   md: 'text/markdown',
   json: 'application/json',
 } as const;
-const attachmentRef = z.strictObject({ kind: z.enum(['file', 'reference']), id: z.uuid() });
+const attachmentRef = z.strictObject({
+  kind: z.enum(['file', 'reference']), id: z.uuid(), readPixels: z.literal(true).optional(),
+}).refine(ref => !ref.readPixels || ref.kind === 'reference');
 export const attachmentSelection = z
   .array(attachmentRef)
   .max(maxChatFiles)
@@ -24,13 +29,13 @@ export type ChatAttachment = AttachmentRef & {
 };
 export type AttachmentMaterial = ChatAttachment & { excerpt?: string; clipped?: boolean };
 
-export function toRef({ kind, id }: AttachmentRef): AttachmentRef {
-  return { kind, id };
+export function toRef({ kind, id, readPixels }: AttachmentRef): AttachmentRef {
+  return { kind, id, ...(readPixels && { readPixels }) };
 }
 
 export function sameSelection(saved: AttachmentRef[], refs: AttachmentRef[] = []) {
   return (
-    saved.length === refs.length && saved.every((r, i) => r.id === refs[i].id && r.kind === refs[i].kind)
+    saved.length === refs.length && saved.every((r, i) => r.id === refs[i].id && r.kind === refs[i].kind && r.readPixels === refs[i].readPixels)
   );
 }
 

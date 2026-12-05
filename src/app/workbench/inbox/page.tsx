@@ -1,3 +1,4 @@
+import { DeviceNotifications } from '@/components/workbench/mobile/DeviceNotifications';
 import Link from 'next/link';
 import { headers } from 'next/headers';
 import { requireWorkbenchAccess, WorkbenchProblem } from '@/lib/workbench/access';
@@ -20,6 +21,7 @@ export default async function Inbox({
     return (
       <main className="mx-auto max-w-4xl space-y-5">
         <h1 className="text-3xl font-semibold">待我处理</h1>
+        <DeviceNotifications />
         <p className="text-muted-foreground">在当前空间查看分配给你的审核、交接文件和需要跟进的运行。</p>
         {rows.length ? (
           <ul className="divide-y rounded-xl border bg-card">

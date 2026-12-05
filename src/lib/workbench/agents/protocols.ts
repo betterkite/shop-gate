@@ -5,6 +5,7 @@ import type {
   PiAgentTokenUsage,
   PiAgentFinishReason,
 } from '@/lib/agent/types';
+import { requestThumbnails } from './vision-input';
 import { limits } from './contracts';
 
 const record = z.record(z.string(), z.unknown());
@@ -29,6 +30,8 @@ function savedBlocks(msg: PiAgentModelRequest['messages'][number], history?: His
 export function responsesBody(req: PiAgentModelRequest, model: string, history?: History) {
   const input: WireResponse[] = [];
   const instructions: string[] = [];
+  const images = requestThumbnails(req);
+  const imageMessage = req.messages.find(msg => msg.role === 'user');
   for (const msg of req.messages) {
     const prior = savedBlocks(msg, history);
     if (prior) {
@@ -39,7 +42,12 @@ export function responsesBody(req: PiAgentModelRequest, model: string, history?:
     else if (msg.role === 'tool')
       input.push({ type: 'function_call_output', call_id: msg.toolCallId, output: msg.content });
     else {
-      if (msg.content) input.push({ role: msg.role, content: msg.content });
+      if (msg === imageMessage && images.length) {
+        const content: WireResponse[] = [{ type:'input_text', text:msg.content }];
+        for (const image of images) content.push({ type:'input_text', text:'参考图 ' + image.id },
+          { type:'input_image', image_url:'data:image/jpeg;base64,' + image.jpeg, detail:'low' });
+        input.push({role:'user',content});
+      } else if (msg.content) input.push({ role: msg.role, content: msg.content });
       if (msg.role === 'assistant')
         for (const call of msg.toolCalls ?? []) {
           input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: call.arguments });
@@ -72,6 +80,8 @@ export function responsesBody(req: PiAgentModelRequest, model: string, history?:
 export function anthropicBody(req: PiAgentModelRequest, model: string, history?: History) {
   const messages: { role: 'user' | 'assistant'; content: WireResponse[] }[] = [];
   const system: string[] = [];
+  const images = requestThumbnails(req);
+  const imageMessage = req.messages.find(msg => msg.role === 'user');
   for (const msg of req.messages) {
     if (msg.role === 'system') {
       system.push(msg.content);
@@ -85,6 +95,10 @@ export function anthropicBody(req: PiAgentModelRequest, model: string, history?:
       blocks.push({ type: 'tool_result', tool_use_id: msg.toolCallId, content: msg.content });
     else {
       if (msg.content) blocks.push({ type: 'text', text: msg.content });
+      if (msg === imageMessage) {
+        for (const image of images) blocks.push({ type:'text', text:'参考图 ' + image.id },
+          { type:'image', source:{type:'base64',media_type:'image/jpeg',data:image.jpeg} });
+      }
       if (msg.role === 'assistant')
         for (const call of msg.toolCalls ?? []) {
           blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: argsObject(call.arguments) });

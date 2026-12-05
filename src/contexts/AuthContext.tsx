@@ -31,11 +31,14 @@ function EnabledAuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (session.isPending || session.data || pathname === '/login') return;
+    // A rate-limited session lookup leaves the signed-in page usable. Each protected
+    // server action still checks the live session before returning data.
+    if (session.error && ![401, 403].includes(session.error.status)) return;
     const next = `${window.location.pathname}${window.location.search}`;
     const login = new URL('/login', window.location.origin);
     if (next !== '/') login.searchParams.set('next', next);
     window.location.assign(login.toString());
-  }, [pathname, session.data, session.isPending]);
+  }, [pathname, session.data, session.error, session.isPending]);
 
   const value = useMemo<AuthContextType>(() => ({
     enabled: true,

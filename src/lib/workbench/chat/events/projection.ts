@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PiAgentEvent, PiAgentTool } from '@/lib/agent/types';
 import type { AgentStage } from '@/lib/workbench/agents/contracts';
 import { planHref, imageId } from '@/lib/workbench/images/contracts';
+import { chatFileHref } from '../file-contracts';
 import { referencePath } from '@/lib/workbench/library/types';
 import { cardSchema, compactionCounts, type ChatEvent, type Source } from './contracts';
 
@@ -52,6 +53,18 @@ function webLink(value: unknown) {
 // Only source fields from known host tools become receipts. Arguments, raw tool output and private reasoning are excluded.
 export function toolSources(name: string, data: unknown, ws: string): Source[] {
   const value = object(data);
+  if (name === 'read_turn_attachment' && imageId.safeParse(value.fileId).success && Array.isArray(value.hits)) {
+    const title = short(value.name, 120);
+    if (!title || typeof value.contentSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.contentSha256)) return [];
+    const id = String(value.fileId);
+    return value.hits.slice(0, 4).flatMap(item => {
+      const hit = object(item);
+      const location = short(hit.location, 160);
+      return location ? [{ title: title + ' · ' + location, reference: '附件 ' + id + ' · ' + location,
+        href: chatFileHref(ws, { kind: 'file', id }), excerpt: short(hit.text, 320),
+        sha256: String(value.contentSha256), digestOf: 'content' as const }] : [];
+    });
+  }
   if (name === 'prepare_product_image' && imageId.safeParse(value.planId).success) {
     const id = String(value.planId);
     return [{ title: '商品图方案 · 查看报价并确认', reference: id, href: planHref(ws, id) }];
@@ -80,7 +93,9 @@ export function toolSources(name: string, data: unknown, ws: string): Source[] {
   if (!Array.isArray(rows)) return [];
   return rows.slice(0, 5).flatMap((item) => {
     const hit = object(item);
-    const title = short(hit.title, 160);
+    const label = short(hit.title, 160);
+    const title = name === 'search_library' && hit.kind === 'library' && hit.location
+      ? label + ' · ' + short(hit.location, 160) : label;
     const href =
       name === 'search_library' &&
       hit.kind === 'library' &&

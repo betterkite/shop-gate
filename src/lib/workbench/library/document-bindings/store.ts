@@ -1,3 +1,4 @@
+import { reportSnippet } from '@/lib/workbench/documents/locations';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
 import { WorkbenchProblem } from '@/lib/workbench/access';
@@ -40,7 +41,7 @@ export async function validateDocuments(
   if (row.count !== pins.length) throw new WorkbenchProblem(422, '请选择本工作空间已发布的资料版本。');
 }
 
-type Hit = { id: string; title: string; version: number; text: string };
+type Hit = { id: string; title: string; version: number; text: string; location?: string };
 export async function searchReleasedDocuments(
   scope: {
     workspaceId: string;
@@ -76,7 +77,8 @@ export async function searchReleasedDocuments(
     if (!terms.length) return [];
   }
   const words = terms.length ? Prisma.sql`ARRAY[${Prisma.join(terms)}]::text[]` : Prisma.sql`ARRAY[]::text[]`;
-  const rows = await prisma.$queryRaw<Hit[]>`SELECT i.id,v.title,v.version,
+  const rows = await prisma.$queryRaw<(Hit & {filename: string | null; reportBody: string | null})[]>`SELECT i.id,v.title,v.version,i.filename,
+    CASE WHEN i.filename ~* '\\.(csv|tsv|xlsx|pdf)$' THEN v.body END AS "reportBody",
     substring(v.body FROM greatest(1,coalesce(hit.pos,1)-48) FOR ${SNIPPET_LENGTH}::int) AS text
     ${published} ${selected(pins)}
     CROSS JOIN LATERAL (SELECT sum(CASE WHEN strpos(lower(v.title),term)>0 THEN 4
@@ -85,5 +87,7 @@ export async function searchReleasedDocuments(
     WHERE i.workspace_id=${workspaceId} AND ${documentKind}
     ${terms.length ? Prisma.sql`AND hit.score>0` : Prisma.empty}
     ORDER BY hit.score DESC,v.created_at DESC,i.id LIMIT ${limit}`;
-  return rows.map((row) => ({ ...row, text: boundedSnippet(row.text) }));
+  return rows.map(({ filename, reportBody, ...row }) => ({ ...row, text: boundedSnippet(row.text),
+    ...(reportBody && reportSnippet(filename, reportBody, terms)),
+  }));
 }

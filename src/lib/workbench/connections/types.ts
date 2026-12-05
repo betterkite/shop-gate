@@ -1,5 +1,6 @@
 import type { Argument } from './mcp-arguments';
 import type { Parameter } from './openapi-description';
+export const businessAdapter=(adapter:string)=>['data','openapi','mcp','table-runner'].includes(adapter);
 export type Adapter = 'inbox' | 'inbox-search' | 'brave-search' | 'table-runner' | 'data' | 'openapi' | 'mcp' | 'webhook' | 'feishu' | 'wxwork' | 'dingtalk';
 export type Action = 'read' | 'deliver' | 'discover';
 export type Health = 'unchecked' | 'configured' | 'healthy' | 'failed' | 'unknown';
@@ -12,6 +13,7 @@ export interface OpenApiDetails {
 }
 export interface OpenApiService { id: string; label: string; diagnostics: string[] }
 export interface CatalogItem {
+  identityLabel?:string;
   openapi?: OpenApiDetails;
   arguments?: Argument[];
   id: string;

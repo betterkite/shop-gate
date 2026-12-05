@@ -22,6 +22,7 @@ export function AttachmentLinks({ workspaceId, items }: { workspaceId: string; i
           <span>
             {item.width ? item.width + ' × ' + item.height : Math.ceil(item.sizeBytes / 1024) + ' KiB'}
           </span>
+          {item.kind === 'reference' && <span>{item.readPixels ? '本轮已授权缩略图' : '仅参考信息'}</span>}
           <a
             href={chatFileHref(workspaceId, item)}
             target="_blank"
@@ -85,9 +86,9 @@ export function AttachmentPicker({ workspaceId, selected, onChange, onBusy, disa
     try {
       for (const file of files) {
         const image = ['image/png', 'image/jpeg', 'image/avif'].includes(file.type);
-        if (!image && !documentType(file.name)) throw new Error('请选择 TXT、CSV、MD、JSON 或静态参考图。');
+        if (!image && !documentType(file.name)) throw new Error('请选择 TXT、CSV、TSV、MD、JSON、XLSX、文字 PDF 或静态参考图。');
         if (file.size > (image ? maxReferenceBytes : maxChatFileBytes))
-          throw new Error(image ? '参考图最大 16 MiB。' : '文本附件最大 1 MiB。');
+          throw new Error(image ? '参考图最大 16 MiB。' : '文档附件最大 1 MiB。');
         const res = await fetch(image ? '/api/workbench/images/references' + query : endpoint, {
           method: 'POST',
           credentials: 'same-origin',
@@ -135,15 +136,15 @@ export function AttachmentPicker({ workspaceId, selected, onChange, onBusy, disa
         提问附件{selected.length > 0 && ' · 已选 ' + selected.length}
       </summary>
       <fieldset disabled={disabled || working} className="mt-3 space-y-3">
-        <p className={muted}>每次最多四项。文本提取前段内容供智能体阅读，图片提供私有参考图编号。</p>
+        <p className={muted}>每轮最多 4 个附件。文档每个最多 1 MiB，首段最多 2400 字符，多文件会缩短。助手可继续在本轮文档中按词、工作表、行或页定位，每次最多 4 段，每段最多 320 字符。XLSX 读取可见工作表和已保存的单元格值。扫描 PDF 需先做 OCR。参考图每张最多 16 MiB。逐图授权后，已启用识图的模型可收到最长边 512 像素的缩略图。文本模型或金额限额运行仅收到参考编号和尺寸。</p>
         <label className="block text-sm">
-          上传文本或参考图
+          上传文档或参考图
           <input
             type="file"
             ref={field}
             className="mt-1 block w-full text-sm"
             multiple
-            accept=".txt,.csv,.md,.json,image/jpeg,image/png,image/avif"
+            accept=".txt,.csv,.tsv,.md,.json,.xlsx,.pdf,image/jpeg,image/png,image/avif"
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
               if (files.length) void action(() => upload(files));
@@ -173,6 +174,19 @@ export function AttachmentPicker({ workspaceId, selected, onChange, onBusy, disa
                   >
                     预览
                   </a>
+                  {checked && item.kind === 'reference' && (
+                    <label className="flex items-center gap-2 text-xs">
+                      <input type="checkbox"
+                        checked={selected.some(entry => entry.id === item.id && entry.readPixels)}
+                        onChange={e => onChange(selected.map(entry => {
+                          if (entry.kind !== 'reference' || entry.id !== item.id) return entry;
+                          const { readPixels: _previous, ...reference } = entry;
+                          return e.target.checked ? { ...reference, readPixels:true } : reference;
+                        }))}
+                      />
+                      允许本轮执行模型读取这张图的缩略图（含重试与澄清）
+                    </label>
+                  )}
                   {!checked && item.kind === 'file' && (
                     <button
                       type="button"

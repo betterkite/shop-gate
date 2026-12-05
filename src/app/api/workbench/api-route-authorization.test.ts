@@ -96,6 +96,11 @@ function callsBoundary(symbol: ts.Symbol, visited = new Set<ts.Symbol>(), requir
   const definition = target.valueDeclaration;
   if (!definition) return false;
   const fn = ts.isVariableDeclaration(definition) ? definition.initializer : definition;
+  // A handler may directly export an imported function, e.g. export const GET = listBuilds.
+  if (fn && ts.isIdentifier(fn)) {
+    const implementation = checker.getSymbolAtLocation(fn);
+    return !!implementation && callsBoundary(implementation, visited, required);
+  }
   if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || !fn.body) return false;
   function visit(node: ts.Node): boolean {
     if (ts.isFunctionDeclaration(node)) return false; // Follow local helpers from their call sites.
@@ -111,7 +116,7 @@ function callsBoundary(symbol: ts.Symbol, visited = new Set<ts.Symbol>(), requir
 const methodsByRoute = new Map(
   routes.map(file => [file, exportedSymbols(file).filter(s => httpMethod.test(s.name))]),
 );
-type Probe = { modes: WorkbenchMode[]; params?: Record<string, string>; query?: string; body?: object };
+type Probe = { modes: WorkbenchMode[]; params?: Record<string, string>; query?: string; body?: object; workspace?: string | null };
 function probes(file: string, method: string): Probe[] {
   const route = file.slice('src/app/api/workbench/'.length);
   const key = method + ' ' + route;
@@ -119,7 +124,56 @@ function probes(file: string, method: string): Probe[] {
   const project = '&project_id=verify-team';
   if (file === callbackPath || flowServiceMethods.get(file)===method) return [];
   if (key === 'GET knowledge-sync/route.ts' || key === 'POST knowledge-sync/route.ts') return [{modes:['read']}]; // Wiki management is checked after session authorization.
-  if (key === 'GET model-connections/route.ts') return [{modes:['edit']},{modes:['read'],query:'&choices=1'}];
+  if (key === 'GET model-connections/route.ts') return [
+    { modes: ['edit'] }, { modes: ['read'], query: '&choices=1' },
+    { modes: ['edit'], query: '&defaults=1' }, { modes: ['edit'], query: '&choices=1&defaults=1' },
+  ];
+  if (key === 'POST model-connections/route.ts') return [
+    { modes: ['edit'] }, { modes: ['edit'], query: '&defaults=1',
+      body: { revision: 0, compression: 'off', image: null, text: null } },
+  ];
+  if (key === 'GET navigation/route.ts') return [{ modes: ['read'] }, { modes: ['read'], workspace: null }];
+  if (key === 'GET device-notifications/route.ts') return [{ modes: ['read'] }, { modes: ['read'], workspace: null }];
+  if (key === 'POST device-notifications/route.ts') {
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/permission-probe';
+    return [
+      { modes: ['read'], workspace: null, body: { action: 'status', endpoint } },
+      ...['status', 'enable', 'disable', 'pending', 'ack'].map((action): Probe => ({
+        modes: ['read'], body: { action, endpoint, ...(action === 'ack' && { ids: ['1'] }) },
+      })),
+    ];
+  }
+  if (key === 'GET environments/settings/route.ts') return [
+    { modes: ['read'] }, { modes: ['read'], query: '&chat_id=' + id },
+  ];
+  if (key === 'POST environments/settings/route.ts') return [
+    { modes: ['edit'], body: { id, revision: 0 } }, { modes: ['edit'], body: { id: null, revision: 1 } },
+  ];
+  if (key === 'POST connections/rules/route.ts') return [
+    { modes: ['edit'], body: { action: 'save', agentId: 'agent', connectionId: id, before: 'review', after: 'data', revision: 0 } },
+    { modes: ['edit'], body: { action: 'approve', id, input: 'sku=A' } },
+    { modes: ['edit'], body: { action: 'reject', id } },
+  ];
+  if (key === 'GET studio/builds/route.ts') return [{ modes: ['read'], query: '&appId=' + id }];
+  if (key === 'POST studio/builds/route.ts') {
+    const build = { appId: id, requestId: id, base: 1, paths: ['index.html'], instruction: '更新标题', model: null };
+    // Team access resolves actual project membership before the next guard. Personal access reaches both directly.
+    return [
+      { modes: ['run'], body: build },
+      { modes: ['run', 'edit'], workspace: 'account:verify-member', body: build },
+      { modes: ['run', 'edit'], workspace: 'account:verify-member', body: { action: 'resume', appId: id, requestId: id } },
+    ];
+  }
+  if (key === 'POST governance/images/route.ts') return [
+    { modes: ['edit'], body: { id } },
+    { modes: ['edit'], body: { action: 'settle', id, actualCents: 10, billLine: 'line-1', evidence: 'fixture bill' } },
+  ];
+  if (key === 'GET flows/runs/[runId]/route.ts') return [{ modes: ['read'] }, { modes: ['read'], query: '&node_id=probe' }];
+  if (key === 'POST environments/route.ts') return [
+    { modes: ['run'], body: { id, requestId: id, command: { action: 'list' } } },
+    { modes: ['run'], body: { requestId: id, command: { action: 'list' } } },
+    { modes: ['run'], body: { action: 'stop', instanceId: id } },
+  ];
   if (key === 'GET studio/files/route.ts') return [{modes:['read'],query:project}];
   if (key === 'GET library/skill-options/route.ts') return [{modes:['read']}];
   if (key === 'GET library/skill-candidates/route.ts')
@@ -154,7 +208,7 @@ function probes(file: string, method: string): Probe[] {
   if (['GET agents/documents/route.ts', 'GET agents/tool-connections/route.ts', 'GET library/skill-sharing/route.ts'].includes(key))
     return [{modes:['edit']}];
   if (['GET knowledge-sync/directory/route.ts','GET knowledge-sync/query/route.ts','GET knowledge-sync/source/route.ts',
-    'POST environments/route.ts','POST chat/files/route.ts','DELETE chat/files/[id]/route.ts','POST images/plans/[id]/confirm/route.ts','POST images/plans/[id]/reconcile/route.ts',
+    'POST chat/files/route.ts','DELETE chat/files/[id]/route.ts','POST images/plans/[id]/confirm/route.ts','POST images/plans/[id]/reconcile/route.ts',
     'POST flows/jobs/route.ts','POST flows/jobs/[jobId]/receipt/route.ts','POST flows/jobs/canvases/route.ts'].includes(key))
     return [{modes:['run']}];
   if (key === 'POST inbound/route.ts' || key === 'POST chat/controls/route.ts') return [{modes:['read']}];
@@ -241,7 +295,7 @@ describe('workbench request boundaries', () => {
   });
   it.each(workbenchCases)(
     '$method $file requires $modes',
-    async ({ file, method, modes, query, params, body }) => {
+    async ({ file, method, modes, query, params, body, workspace = 'verify-team' }) => {
       const outbound = vi.fn((): never => {
         throw new Error('Unexpected network request');
       });
@@ -257,9 +311,10 @@ describe('workbench request boundaries', () => {
           .map(handler => handler.name)
           .sort(),
       );
-      const workspaceId = 'verify-team';
-      const requested = file === 'src/app/api/workbench/spaces/route.ts' ? undefined : workspaceId;
-      const fixture = { workspaceId, actorId: 'verify-member', sessionId: 'verify-session' };
+      const personal = file === 'src/app/api/workbench/spaces/route.ts' ||
+        file === 'src/app/api/workbench/device-notifications/route.ts';
+      const requested = personal ? undefined : workspace;
+      const fixture = { workspaceId: requested ?? 'account:verify-member', actorId: 'verify-member', sessionId: 'verify-session' };
       const guard = vi.mocked(requireWorkbenchAccess);
       // Deny each guard in turn, so a staged write must stop at every relevant capability.
       for (let index = 0; index < modes.length; index++) {
@@ -272,7 +327,9 @@ describe('workbench request boundaries', () => {
           .replace(/\[([^\]]+)\]/g, (_, key: string) => {
             return (routeParams[key] ??= key === 'version' ? '1' : '01234567-89ab-4def-8123-456789abcdef');
           });
-        const url = 'http://localhost' + pathname + '?workspace_id=' + workspaceId + (query ?? '');
+        const url = new URL(pathname, 'http://localhost');
+        if (workspace !== null) url.searchParams.set('workspace_id', workspace);
+        for (const [key, value] of new URLSearchParams(query)) url.searchParams.append(key, value);
         const request = new NextRequest(url, {
           method,
           headers: { 'Content-Type': 'application/json', origin: 'http://localhost' },

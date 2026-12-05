@@ -1,15 +1,17 @@
-import { reserveTurnCharge, settleTurnCharge } from '../agents/turn-cost';
+import { settleImageCharge } from './billing';
+import { reserveTurnCharge } from '../agents/turn-cost';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
 import { acquireQuotaAdvisoryLock } from '@/lib/quota/locking';
 import { createTransactionalQuotaService } from '@/lib/quota/service';
+import { requireConnectionActor } from '../model-connections/store';
 import { recheckWorkbenchActor, WorkbenchProblem } from '@/lib/workbench/access';
 import { getAsset } from './assets';
 import { confirmation, type ImageScope, type Plan } from './contracts';
 import { getPlan, owned } from './plans';
 import { imageService, unverified, type ImageService, type Outcome } from './provider';
 import { openAIImages } from './openai';
-import { imageCredential, imageSettings, type ImageSettings } from './settings';
+import { defaultQuality, imageCredential, imageOfferSettings, imageSettings, selectImageOffer, type ImageSettings } from './settings';
 
 const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
@@ -58,11 +60,16 @@ async function finish(scope: ImageScope, id: string, outcome: Outcome) {
     const current = await getPlan(scope, id, tx, true);
     const final = terminal(current);
     if (current.state === 'quoted') throw new WorkbenchProblem(409, '请先确认方案。');
+    const receipt = outcome.billing;
+    if (receipt && current.receiptId?.startsWith('manual/')) {
+      await tx.$executeRaw`INSERT INTO workbench_image_bill_provider_receipts(plan_id,receipt_id,reported_cents)
+        VALUES (${id},${receipt.receipt_id},${receipt.actual_cents}) ON CONFLICT DO NOTHING`;
+    }
     if (final && (current.actualCents !== null || !outcome.billing)) return current;
     if (outcome.upstreamId)
       await tx.$executeRaw`UPDATE workbench_image_plans SET upstream_request_id = COALESCE(upstream_request_id, ${outcome.upstreamId})
       WHERE ${owned(scope)} AND id = ${id}`;
-    if (outcome.billing && outcome.billing.actual_cents > current.capCents) {
+    if (current.actualCents === null && outcome.billing && outcome.billing.actual_cents > current.capCents) {
       // Keep the external report for reconciliation. Only an authorized amount may reach the usage ledger.
       await tx.$executeRaw`UPDATE workbench_image_plans SET disputed_cents = ${outcome.billing.actual_cents},
         disputed_receipt = ${outcome.billing.receipt_id}, message = '服务回执超过确认上限，等待更正回执。',
@@ -72,22 +79,7 @@ async function finish(scope: ImageScope, id: string, outcome: Outcome) {
     }
     if (outcome.billing && current.actualCents === null) {
       const { actual_cents, receipt_id } = outcome.billing;
-      const [source] = await tx.$queryRaw<{ origin: string | null }[]>
-        `SELECT budget_operation_id AS origin FROM workbench_image_plans WHERE ${owned(scope)} AND id=${id}`;
-      if (source.origin) await settleTurnCharge(tx, source.origin, 'image:' + id, { cents: actual_cents });
-      await tx.$executeRaw`UPDATE workbench_image_plans SET actual_cents = ${actual_cents}, receipt_id = ${receipt_id},
-        message = CASE WHEN disputed_cents IS NOT NULL AND state = 'complete' THEN NULL ELSE message END
-        WHERE ${owned(scope)} AND id = ${id}`;
-      await createTransactionalQuotaService(tx).recordUsage({
-        actorUserId: scope.actorId,
-        projectId: projectId(scope),
-        metric: 'workbench.images.charged_cents',
-        quantity: actual_cents,
-        idempotencyKey: 'product-image:' + id + ':receipt',
-        sourceType: 'workbench_image',
-        sourceId: id,
-        metadata: { currency: 'CNY', receiptId: receipt_id },
-      });
+      await settleImageCharge(tx, scope, id, actual_cents, receipt_id);
     }
     if (!final && outcome.state === 'complete') {
       await acquireQuotaAdvisoryLock(tx, 'image-series', current.seriesId);
@@ -103,28 +95,29 @@ async function finish(scope: ImageScope, id: string, outcome: Outcome) {
 }
 
 export function imageExecutor(
-  settings: (workspaceId: string) => ImageSettings = imageSettings,
+  loadSettings?: (workspaceId: string) => ImageSettings,
   service: (config: ImageSettings) => ImageService = (config) =>
     config.provider === 'openai-images'
       ? openAIImages(imageCredential(config))
       : imageService(imageCredential(config)),
 ) {
+  const settings = loadSettings ?? imageSettings;
+  const offers = loadSettings ?? imageOfferSettings;
   async function confirm(scope: ImageScope, id: string, approval: { confirmed: true; capCents: number }) {
     confirmation.parse(approval);
-    await recheckWorkbenchActor(scope.workspaceId, scope.actorId, 'run');
+    await requireConnectionActor(scope, 'run');
     const claim = await prisma.$transaction(async (tx) => {
       const plan = await getPlan(scope, id, tx, true);
       if (approval.capCents !== plan.capCents)
         throw new WorkbenchProblem(409, '请核对并确认方案中显示的费用上限。');
       if (plan.state !== 'quoted') return { plan, dispatch: null };
-      const config = settings(scope.workspaceId);
       const [binding] = await tx.$queryRaw<
         { provider_binding: string; budget_operation_id: string | null }[]
       >`SELECT provider_binding,budget_operation_id FROM workbench_image_plans WHERE ${owned(scope)} AND id = ${id}`;
+      const config = selectImageOffer(offers(scope.workspaceId), {
+        binding: binding.provider_binding, provider: plan.provider, model: plan.model, quality: defaultQuality(plan),
+      });
       if (
-        plan.provider !== config.provider ||
-        binding.provider_binding !== config.binding ||
-        plan.model !== config.model ||
         plan.capCents !== config.capCents ||
         plan.estimateCents !== config.estimateCents
       ) {
@@ -151,11 +144,12 @@ export function imageExecutor(
     const outcome = await adapter.submit(claim.plan, refs, parent).catch(unverified);
     return finish(scope, id, outcome);
   }
-  async function reconcile(scope: ImageScope, id: string) {
+  async function reconcile(scope: ImageScope, id: string, inspectManualBill = false) {
     await recheckWorkbenchActor(scope.workspaceId, scope.actorId, 'run');
     const plan = await getPlan(scope, id);
     if (plan.state === 'quoted') throw new WorkbenchProblem(409, '请先确认方案。');
-    if (terminal(plan) && plan.actualCents !== null) return plan;
+    const checkBill = inspectManualBill && plan.receiptId?.startsWith('manual/');
+    if (terminal(plan) && plan.actualCents !== null && !checkBill) return plan;
     if (plan.provider === 'openai-images') return plan;
     const config = settings(scope.workspaceId);
     const [route] = await prisma.$queryRaw<

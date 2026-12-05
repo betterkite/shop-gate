@@ -23,7 +23,7 @@ export function Preview({ bundle, start = true }: { bundle: Bundle; start?: bool
     return () => clearTimeout(task);
   }, [bundle, enabled]);
   return (
-    <section className="flex min-w-0 flex-col gap-3">
+    <section id="studio-preview" className="flex min-w-0 flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-semibold">即时预览</h2>
         <button

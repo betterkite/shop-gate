@@ -13,6 +13,7 @@ const path = require('path');
 const os = require('os');
 const { promisify } = require('util');
 const { compilerNodeOptions } = require('../shared/build-memory');
+const { stageDocumentReaders } = require('./stage-document-readers');
 const { buildStableCss } = require('./build-stable-css');
 const { withNextArtifactLock } = require('../shared/next-artifact-lock');
 
@@ -181,6 +182,7 @@ async function prepareStandaloneRuntime() {
   const stableCssTarget = path.join(publicTarget, 'generated', 'shopgate-tailwind.css');
   await fs.mkdir(path.dirname(stableCssTarget), { recursive: true });
   await fs.copyFile(stableCssSource, stableCssTarget);
+  await stageDocumentReaders(rootDir, standaloneDir);
 
   console.log('[build] Standalone runtime staged with immutable public and Next static assets.');
 }

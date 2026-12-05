@@ -1,3 +1,4 @@
+import { reportSnippet } from '@/lib/workbench/documents/locations';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
@@ -36,9 +37,10 @@ export async function searchAuthored(
     : Prisma.sql`ARRAY[]::text[]`;
   const selectedVersion =
     version ?? (editing ? Prisma.sql`i.latest_version` : Prisma.sql`i.published_version`);
-  type Row = Omit<Ranked, 'versionLabel' | 'timestamp'> & { created_at: Date };
+  type Row = Omit<Ranked, 'versionLabel' | 'timestamp'> & { created_at: Date; filename: string | null; report_body: string | null };
   const rows = await prisma.$queryRaw<Row[]>`
-    SELECT i.id, ${effectiveKind} AS kind, v.title, v.version, v.created_at, ${statusColumn}, hit.score,
+    SELECT i.id, ${effectiveKind} AS kind, v.title, v.version, v.created_at, ${statusColumn}, hit.score, i.filename,
+      CASE WHEN ${terms.length > 0} AND i.filename ~* '\\.(csv|tsv|xlsx|pdf)$' THEN v.body END AS report_body,
       substring(v.body FROM greatest(1, coalesce(hit.pos,1) - 48) FOR ${SNIPPET_LENGTH}::int) AS text
     FROM workbench_library_items i
     JOIN workbench_library_versions v ON (v.workspace_id,v.item_id) = (i.workspace_id,i.id)
@@ -54,10 +56,10 @@ export async function searchAuthored(
       ${editing ? Prisma.empty : Prisma.sql`AND p.actor IS NOT NULL`}
       ${terms.length ? Prisma.sql`AND hit.score > 0` : Prisma.empty}
     ORDER BY hit.score DESC, v.created_at DESC, i.id COLLATE "C" LIMIT ${limit} OFFSET ${offset}`;
-  return rows.map(({ created_at, ...row }) => ({
+  return rows.map(({ created_at, filename, report_body, ...row }) => ({
     ...row,
     versionLabel: String(row.version),
-    text: boundedSnippet(row.text),
+    text: report_body ? reportSnippet(filename, report_body, terms)?.text ?? boundedSnippet(row.text) : boundedSnippet(row.text),
     timestamp: created_at.getTime(),
   }));
 }

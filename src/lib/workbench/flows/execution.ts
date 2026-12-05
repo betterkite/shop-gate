@@ -138,6 +138,10 @@ export async function claimNext(onlyRun?: Pick<RunRow, 'workspaceId' | 'id'>): P
     run.progress.find(p => p.id === node.id)!.status = 'running';
     run.status = 'running';
     await persist(tx, run);
+    if (node.kind === 'agent') {
+      await tx.$executeRaw`INSERT INTO workbench_flow_attempts(workspace_id,run_id,node_id,attempt)
+        VALUES (${run.workspaceId},${run.id},${node.id},1)`;
+    }
     await recordEvent(tx, run, run.id, node.id, 'running', '开始执行');
     return { run, node, token };
   });

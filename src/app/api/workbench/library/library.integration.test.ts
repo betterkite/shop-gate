@@ -5,6 +5,7 @@ import { GET as list, POST as create } from '@/app/api/workbench/library/route';
 import { GET as detail, POST as change } from '@/app/api/workbench/library/[id]/route';
 import { GET as download } from '@/app/api/workbench/library/[id]/download/route';
 import { POST as upload } from '@/app/api/workbench/library/import/route';
+import { pdfFixture, workbookFixture } from '@/lib/workbench/documents/report-fixtures.test-support';
 import { searchLibrary } from '@/lib/workbench/library/runtime';
 import { referencePath, SNIPPET_LENGTH } from '@/lib/workbench/library/types';
 
@@ -26,7 +27,9 @@ vi.mock('@/lib/db/client', () => ({
     },
   ),
 }));
-vi.mock('@/lib/workbench/access', () => ({
+vi.mock('@/lib/auth/access', () => ({ getAuthSession: vi.fn() }));
+vi.mock('@/lib/workbench/access', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/workbench/access')>()),
   requireWorkbenchAccess: vi.fn(async (headers: Headers, workspaceId: string, mode: string) => {
     const actorId = headers.get('x-test-actor');
     const shared = workspaceId === 'team' && ['editor', 'viewer'].includes(actorId || '');
@@ -176,6 +179,27 @@ describe.runIf(process.env.SHOPGATE_LIBRARY_TEST_POSTGRES === '1')(
       expect(history.entries).toMatchObject([{ id, version: 1 }]);
       await expect(db.$executeRaw`UPDATE workbench_library_versions SET body = 'overwrite'
       WHERE workspace_id = 'team' AND item_id = ${id} AND version = 1`).rejects.toThrow(/immutable/);
+    });
+
+    it('imports business reports as private drafts and publishes bounded, located text into the receiving workspace', async () => {
+      for (const [filename, bytes, query, location] of [
+        ['测试订单.xlsx', workbookFixture(), '订单末项', '工作表「订单」第 310 行'],
+        ['测试账单.pdf', pdfFixture(['begin', 'REC-995']), 'REC-995', '第 2 页'],
+        ['测试库存.csv', Buffer.from('sku,onhand\n' + 'a,1\n'.repeat(1800) + 'TAILSKU,7'), 'TAILSKU', '第 1802 行'],
+      ] as const) {
+        const res = await upload(request('team', 'editor', { body:new Uint8Array(bytes), mime:'application/octet-stream', params:{filename} }));
+        expect(res.status).toBe(201);
+        const {id} = await res.json();
+        const find = async (workspace: string) => (await searchLibrary(workspace, query)).find(hit => hit.id === id);
+        expect(await find('team')).toBeUndefined();
+        expect((await edit(id, 'review')).status).toBe(200);
+        expect((await edit(id, 'publish')).status).toBe(200);
+        expect(await find('team')).toMatchObject({id, version:1, text:expect.stringContaining(location)});
+        expect(await find('account:editor')).toBeUndefined();
+        const file = await download(request('team', 'viewer'), context(id));
+        expect(await file.text()).toContain(query);
+        if (!filename.endsWith('.csv')) expect(file.headers.get('content-disposition')).toContain('.txt');
+      }
     });
 
     it('renders scoped published links, UTF-8 import and editorial controls at the normal library page', async () => {

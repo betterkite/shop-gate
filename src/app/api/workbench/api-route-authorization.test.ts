@@ -12,6 +12,8 @@ vi.mock('@/lib/auth/access', () => ({ getAuthSession: vi.fn() }));
 vi.mock('@/lib/workbench/access', async original => ({
   ...await original<typeof import('@/lib/workbench/access')>(), requireWorkbenchAccess: vi.fn(),
 }));
+const callbackBoundary = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/workbench/inbound/receive', () => ({ receiveInboundCallback: callbackBoundary }));
 const unexpectedDatabaseAccess = vi.hoisted(() => vi.fn((): never => {
   throw new Error('Route accessed the database before authorization');
 }));
@@ -74,10 +76,21 @@ function exportedSymbols(file: string) {
 const sharedGuard = exportedSymbols('src/lib/workbench/access.ts').find(symbol => symbol.name === 'requireWorkbenchAccess');
 if (!sharedGuard) throw new Error('Missing requireWorkbenchAccess export');
 
-function callsBoundary(symbol: ts.Symbol, visited = new Set<ts.Symbol>()): boolean {
+const callbackPath = 'src/app/api/workbench/inbound/callback/[id]/route.ts';
+const serviceGuard = exportedSymbols('src/lib/workbench/inbound/receive.ts').find(s => s.name === 'receiveInboundCallback');
+if (!serviceGuard) throw new Error('Missing inbound signature boundary');
+const flowServiceMethods = new Map([
+  ['src/app/api/workbench/flows/service/jobs/route.ts','POST'],
+  ['src/app/api/workbench/flows/service/jobs/[jobId]/route.ts','GET'],
+  ['src/app/api/workbench/flows/service/jobs/[jobId]/receipt/route.ts','POST'],
+]);
+const flowGuard=exportedSymbols('src/lib/workbench/flows/service-auth.ts').find(s=>s.name==='authorizeFlowServiceRequest');
+if(!flowGuard) throw new Error('Missing flow service authorization boundary');
+
+function callsBoundary(symbol: ts.Symbol, visited = new Set<ts.Symbol>(), required = sharedGuard): boolean {
   // Alias resolution also handles relative imports, renamed imports and re-exports.
   const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  if (target === sharedGuard) return true;
+  if (target === required) return true;
   if (visited.has(target)) return false;
   visited.add(target);
   const definition = target.valueDeclaration;
@@ -88,7 +101,7 @@ function callsBoundary(symbol: ts.Symbol, visited = new Set<ts.Symbol>()): boole
     if (ts.isFunctionDeclaration(node)) return false; // Follow local helpers from their call sites.
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const callee = checker.getSymbolAtLocation(node.expression);
-      if (callee && callsBoundary(callee, visited)) return true;
+      if (callee && callsBoundary(callee, visited, required)) return true;
     }
     return ts.forEachChild(node, child => visit(child) || undefined) === true;
   }
@@ -104,6 +117,47 @@ function probes(file: string, method: string): Probe[] {
   const key = method + ' ' + route;
   const id = '01234567-89ab-4def-8123-456789abcdef';
   const project = '&project_id=verify-team';
+  if (file === callbackPath || flowServiceMethods.get(file)===method) return [];
+  if (key === 'GET knowledge-sync/route.ts' || key === 'POST knowledge-sync/route.ts') return [{modes:['read']}]; // Wiki management is checked after session authorization.
+  if (key === 'GET model-connections/route.ts') return [{modes:['edit']},{modes:['read'],query:'&choices=1'}];
+  if (key === 'GET studio/files/route.ts') return [{modes:['read'],query:project}];
+  if (key === 'GET library/skill-options/route.ts') return [{modes:['read']}];
+  if (key === 'GET library/skill-candidates/route.ts')
+    return [{modes:['edit']}];
+  if (key === 'POST chat/events/route.ts') return [{modes:['run'],query:'&chat_id='+id+'&turn_id='+id}];
+  if (key === 'POST hooks/todos/[id]/route.ts') return [{modes:['read']}];
+  if (key === 'GET chat/handoffs/route.ts') return [{modes:['read']},{modes:['deliver'],query:'&view=choices&chat_id='+id}];
+  if (key === 'POST chat/handoffs/route.ts') return [
+    {modes:['read','run'],body:{action:'accept',id}},
+    {modes:['read','read'],body:{action:'revoke',id}},
+    {modes:['read','deliver'],body:{action:'send',id,chatId:id,recipientId:'recipient',goal:'检查销量',nextStep:'打开报告',acceptance:'核对来源',days:1,evidenceHash:'1'.repeat(64),pins:[]}},
+  ];
+  if (key === 'GET chat/memory/route.ts') return [{modes:['read'],query:'&chat_id='+id}];
+  if (key === 'POST chat/memory/route.ts') return [
+    {modes:['read','run'],query:'&chat_id='+id,body:{action:'toggle',enabled:true}},
+    {modes:['read'],query:'&chat_id='+id,body:{action:'toggle',enabled:false}},
+  ];
+  if (key === 'POST studio/route.ts') return [
+    {modes:['read','edit'],body:{action:'create',id,title:'示例项目',source:{kind:'template',template:'blank'}}},
+    {modes:['read','deliver'],body:{action:'publish',id,version:1,previous:null}},
+  ];
+  if (key === 'POST library/skill-sharing/route.ts') return [
+    {modes:['edit']},
+    {modes:['edit','deliver'],body:{action:'share',target:'receiving-team',skillId:'skill-example',version:1,digest:'1'.repeat(64)}},
+  ];
+  if (key === 'GET evaluations/chat-samples/route.ts')
+    return [
+      { modes: ['edit'] },
+      { modes: ['edit'], query: '&turn_id=' + id + '&include_context=0' },
+      { modes: ['edit'], query: '&turn_id=' + id + '&include_context=1' },
+    ];
+  if (['GET agents/documents/route.ts', 'GET agents/tool-connections/route.ts', 'GET library/skill-sharing/route.ts'].includes(key))
+    return [{modes:['edit']}];
+  if (['GET knowledge-sync/directory/route.ts','GET knowledge-sync/query/route.ts','GET knowledge-sync/source/route.ts',
+    'POST environments/route.ts','POST chat/files/route.ts','DELETE chat/files/[id]/route.ts','POST images/plans/[id]/confirm/route.ts','POST images/plans/[id]/reconcile/route.ts',
+    'POST flows/jobs/route.ts','POST flows/jobs/[jobId]/receipt/route.ts','POST flows/jobs/canvases/route.ts'].includes(key))
+    return [{modes:['run']}];
+  if (key === 'POST inbound/route.ts' || key === 'POST chat/controls/route.ts') return [{modes:['read']}];
   if (key === 'GET projects/route.ts') return [{ modes: ['read'] }, { modes: ['read'], query: project }];
   if (key === 'GET projects/handoffs/route.ts')
     return [
@@ -166,6 +220,25 @@ const workbenchCases = [...methodsByRoute].flatMap(([file, symbols]) =>
   symbols.flatMap(({ name: method }) => probes(file, method).map(probe => ({ file, method, ...probe }))),
 );
 describe('workbench request boundaries', () => {
+  it.each([...flowServiceMethods])('%s %s refuses a missing service credential before database access',async(file,method)=>{
+    const handlers=await import(pathToFileURL(path.join(ROOT,file)).href);
+    const pathname=file.slice('src/app'.length).replace('/route.ts','').replace('[jobId]','01234567-89ab-4def-8123-456789abcdef');
+    const response=await handlers[method](new NextRequest('http://localhost'+pathname,{method}));
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toBe('FLOW_SERVICE_DENIED');
+    expect(unexpectedDatabaseAccess).not.toHaveBeenCalled();
+  });
+  it.each(['GET','POST'] as const)('%s enterprise callback enforces its signed provider boundary', async method => {
+    const id='01234567-89ab-4def-8123-456789abcdef';
+    const request=new NextRequest('http://localhost/api/workbench/inbound/callback/'+id,{method});
+    callbackBoundary.mockReset().mockRejectedValue(new WorkbenchProblem(403,'provider signature denied'));
+    const route=await import('./inbound/callback/[id]/route');
+    const response=await route[method](request,{params:Promise.resolve({id})});
+    expect(callbackBoundary).toHaveBeenCalledExactlyOnceWith(request,id);
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain('provider signature denied');
+    expect(unexpectedDatabaseAccess).not.toHaveBeenCalled();
+  });
   it.each(workbenchCases)(
     '$method $file requires $modes',
     async ({ file, method, modes, query, params, body }) => {
@@ -233,7 +306,8 @@ describe('API route authorization coverage', () => {
         const handlers = methodsByRoute.get(route) ?? [];
         expect(handlers.length, route).toBeGreaterThan(0);
         for (const handler of handlers) {
-          if (!callsBoundary(handler)) missing.push(handler.name + ' ' + route);
+          const guard = route===callbackPath?serviceGuard:flowServiceMethods.get(route)===handler.name?flowGuard:sharedGuard;
+          if (!callsBoundary(handler,new Set(),guard)) missing.push(handler.name + ' ' + route);
         }
         continue;
       }

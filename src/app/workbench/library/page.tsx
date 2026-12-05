@@ -27,6 +27,7 @@ import {
 } from '@/lib/workbench/library/types';
 import { LibraryError, pageOffset, parseVersionLabel } from '@/lib/workbench/library/validation';
 import { AssetActions, CopyReference } from './AssetActions';
+import { OfferSkill } from './skill-sharing/actions';
 
 export const metadata = { title: '工作区资料库 · Shop Gate' };
 export const dynamic = 'force-dynamic';
@@ -99,6 +100,16 @@ export default async function LibraryPage({
   const first = list.entries[0];
   const detail =
     !id && first ? await getLibraryDetail(workspaceId, first.id, editing, first.version) : requestedDetail;
+  let canShare = false;
+  if (canEdit && detail?.kind === 'skill' && detail.id.startsWith('skill-')) {
+    try {
+      await requireWorkbenchAccess(requestHeaders, workspaceId, 'deliver');
+      canShare = true;
+    } catch (error) {
+      const response = workbenchError(error);
+      if (response.status !== 403) return problem((await response.json()).error);
+    }
+  }
   function href(changes: Record<string, string | null>) {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(changes)) {
@@ -127,6 +138,14 @@ export default async function LibraryPage({
           </Button>
         )}
       </header>
+      {canEdit && (
+        <Link
+          className="inline-flex text-sm text-primary underline"
+          href={'/workbench/library/skill-sharing?' + new URLSearchParams({ workspace_id: workspaceId })}
+        >
+          工作区技能分享
+        </Link>
+      )}
       {editing && <AssetActions workspaceId={workspaceId} />}
       <form
         action="/workbench/library"
@@ -146,7 +165,7 @@ export default async function LibraryPage({
           <option value="">全部类型</option>
           {Object.entries(kindLabels).map(([k, label]) => (
             <option key={k} value={k}>
-              {label}
+              {k === 'skill' ? '技能' : label}
             </option>
           ))}
         </select>
@@ -187,7 +206,8 @@ export default async function LibraryPage({
                   >
                     <span className="flex items-center gap-2 text-xs text-muted-foreground">
                       <Icon className="size-4 text-primary" />
-                      {kindLabels[entry.kind]} · v{entry.versionLabel} · {statusLabels[entry.status]}
+                      {entry.id.startsWith('shared-skill-') ? '导入技能' : kindLabels[entry.kind]} · v
+                      {entry.versionLabel} · {statusLabels[entry.status]}
                     </span>
                     <strong className="block break-words text-sm font-medium">{entry.title}</strong>
                     <p className="line-clamp-2 break-words text-xs leading-5 text-muted-foreground">
@@ -227,6 +247,7 @@ export default async function LibraryPage({
             item={detail}
             workspaceId={workspaceId}
             editing={editing}
+            canShare={canShare}
             href={href}
           />
         ) : id ? (
@@ -240,11 +261,13 @@ function Detail({
   item,
   workspaceId,
   editing,
+  canShare,
   href,
 }: {
   item: LibraryDetail;
   workspaceId: string;
   editing: boolean;
+  canShare: boolean;
   href: (changes: Record<string, string | null>) => string;
 }) {
   const reference = referencePath(workspaceId, item.id, item.version);
@@ -258,12 +281,16 @@ function Detail({
       ...(editing && { drafts: '1' }),
     });
   const editable =
-    editing && ['note', 'document'].includes(item.kind) && item.version === item.versions[0]?.version;
+    editing &&
+    (['note', 'document'].includes(item.kind) ||
+      (item.id.startsWith('shared-skill-') && item.status !== 'published')) &&
+    item.version === item.versions[0]?.version;
   return (
     <article className="min-w-0 space-y-4 rounded-xl border bg-card p-5">
       <header className="space-y-2">
         <p className="text-xs font-medium text-primary">
-          {kindLabels[item.kind]} · v{item.versionLabel} · {statusLabels[item.status]}
+          {item.id.startsWith('shared-skill-') ? '导入技能' : kindLabels[item.kind]} · v{item.versionLabel} ·{' '}
+          {statusLabels[item.status]}
         </p>
         <h2 className="break-words text-xl font-semibold">{item.title}</h2>
         <p className="break-all text-xs leading-5 text-muted-foreground">来源　{item.source}</p>
@@ -280,6 +307,26 @@ function Detail({
       <pre className="max-h-[32rem] overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-4 font-sans text-sm leading-7">
         {item.text}
       </pre>
+      {canShare && item.kind === 'skill' && item.status === 'published' && item.packageSha256 && (
+        <OfferSkill
+          workspaceId={workspaceId}
+          skillId={item.id}
+          version={item.version}
+          digest={item.packageSha256}
+        />
+      )}
+      {item.id.startsWith('shared-skill-') && (
+        <a
+          className="text-sm text-primary underline"
+          download
+          href={
+            '/api/workbench/library/skill-sharing/package?' +
+            new URLSearchParams({ workspace_id: workspaceId, id: item.id, ...(editing && { drafts: '1' }) })
+          }
+        >
+          下载导入的完整技能包
+        </a>
+      )}
       {editable && <AssetActions workspaceId={workspaceId} item={item} />}
       <h3 className="flex items-center gap-2 text-sm font-semibold">
         <History size={16} />

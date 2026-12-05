@@ -89,7 +89,7 @@ export async function startTestCluster() {
  * Each suite owns a new empty database and a non-superuser login. Standalone
  * runs create a disposable cluster; the full runner owns one cluster for all
  * suites. Never use DATABASE_URL as a fallback for a fixture.
- * @param {string[]} migrations
+ * @param {string[] | 'product'} migrations
  * @param {{legacy?: boolean}} options
  */
 export async function openWorkbenchDatabase(migrations, { legacy = false } = {}) {
@@ -130,9 +130,11 @@ export async function openWorkbenchDatabase(migrations, { legacy = false } = {})
     url.password = password;
     url.pathname = '/' + identifier;
     const root = path.join(process.cwd(), 'prisma', 'migrations');
-    const baseline = legacy ? (await readdir(root)).filter(name => /^\d{14}_/.test(name) && name < '20261204').sort() : [];
+    const available = (await readdir(root)).filter(name => /^\d{14}_/.test(name)).sort();
+    const selected = migrations === 'product' ? available :
+      [...(legacy ? available.filter(name => name < '20261204') : []), ...migrations];
     await withTestClient(url.href, async client => {
-      for (const name of [...baseline, ...migrations]) {
+      for (const name of selected) {
         await client.query(await readFile(path.join(root, name, 'migration.sql'), 'utf8'));
       }
     });

@@ -26,7 +26,7 @@
     "test": "npm run test:unit && npm run test:backend",
     "test:workbench:browser": "node scripts/checks/workbench-acceptance/run.mjs",
     "test:unit": "vitest run",
-    "test:pi-agent:postgres": "node scripts/checks/run-pi-agent-postgres-integration.js",
+    "test:pi-agent:postgres": "node scripts/checks/run-pi-agent-postgres-integration.js --with-studio-browser",
     "test:backend": "node scripts/checks/run-ledger-backend-tests.mjs",
     "type-check": "node scripts/checks/type-check.js",
     "prisma:generate": "prisma generate",

@@ -1,24 +1,35 @@
 import Link from 'next/link';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { getPiAgentModelDisplayName } from '@/lib/constants/models';
+import { modelName } from '@/lib/workbench/agents/catalog';
+import { deployedModels } from '@/lib/workbench/agents/deployed-models';
 import { requireWorkbenchAccess, recheckWorkbenchActor, workbenchError, WorkbenchProblem } from '@/lib/workbench/access';
-import { AgentStudioError, capabilityLabels, pageSize, versionNumber, type AgentDefinition } from '@/lib/workbench/agents/contracts';
+import { AgentStudioError, capabilityLabels, pageSize, stageLabels, versionNumber, type AgentDefinition } from '@/lib/workbench/agents/contracts';
 import { pageOf, pageOffset } from '@/lib/workbench/agents/http';
 import { getDraft, listAgents, listAgentReleases, resolveAgentRelease } from '@/lib/workbench/agents/registry';
+import { agentTemplate } from '@/lib/workbench/agents/templates';
+import { stageRoutes, tokenBudget } from '@/lib/workbench/agents/stages';
+import { ConfigurationActions } from './configuration-actions';
 import { Editor } from './editor';
 import { TestPanel } from './test-panel';
 
 export const metadata = { title: '智能体工作室 · Shop Gate' };
-type Query = { workspace_id?: string; agent_id?: string; version?: string; compare?: string; offset?: string; history_offset?: string; create?: string };
+type Query = { workspace_id?: string; agent_id?: string; version?: string; compare?: string; offset?: string; history_offset?: string; create?: string; template?: string };
 const panel = 'rounded-xl border bg-card p-5 shadow-sm';
 const button = 'inline-flex items-center rounded-lg border px-3 py-2 text-sm font-medium hover:bg-accent';
 const fields: Record<keyof AgentDefinition, string> = {
-  name: '名称', purpose: '用途', prompt: '系统提示词', model: '模型', maxTurns: '轮次上限', capabilities: '工具权限',
+  documentBindings: '绑定的本地资料版本', readConnections: '可读取的数据源', skills: '固定技能版本', modelConnections: '固定模型连接',
+  name: '名称', purpose: '用途', prompt: '系统提示词', model: '模型', maxTurns: '轮次上限', capabilities: '工具权限', stages: '阶段模型', budget: '运行预算',
 };
 
 function values(definition: AgentDefinition) {
-  return { ...definition, model: getPiAgentModelDisplayName(definition.model), maxTurns: `${definition.maxTurns} 轮`,
+  const budget = tokenBudget(definition);
+  return { ...definition,
+    documentBindings: definition.documentBindings?.map(p => p.id + ' · v' + p.version).sort().join('\n') || '无',
+    skills: definition.skills?.map(p => p.id + ' · v' + p.version + ' · ' + p.digest).join('\n') || '无',
+    modelConnections: definition.modelConnections?.map(p => p.model + ' · ' + p.id + ' · r' + p.revision).join('\n') || '无',
+    stages: stageRoutes(definition).map(route => `${stageLabels[route.stage]} · ${modelName(route.model)} · 备用 ${route.fallback ? modelName(route.fallback) : '无'} · 主模型重试 ${route.retries} 次 · 温度 ${route.temperature ?? '默认'} · 思考 ${route.reasoningEffort ?? '默认'} · 阶段输出 ${route.maxOutputTokens ?? '按剩余预算'}`).join('\n'),
+    budget: `输入 ${budget.inputTokens} / 输出 ${budget.outputTokens} Token · ${definition.budget?.maxCostCents === undefined ? '金额不限' : definition.budget.maxCostCents + ' 分/轮'}`, model: modelName(definition.model), maxTurns: `${definition.maxTurns} 轮`,
     capabilities: [...definition.capabilities].sort().map(key => capabilityLabels[key]).join('、') || '无' };
 }
 
@@ -55,7 +66,9 @@ async function studio(query: Query, workspaceId: string, actorId: string) {
     <header className="flex flex-wrap items-end justify-between gap-3">
       <div><h1 className="text-2xl font-semibold tracking-tight">智能体工作室</h1>
         <p className="mt-1 text-sm text-muted-foreground">{workspaceId.startsWith('account:') ? '个人工作空间 · 智能体仅自己可见' : '共享工作空间 · 成员按权限查看、编辑和运行'}</p></div>
-      {editable && <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground" href={href({ create: '1' })}>新建智能体</Link>}
+      {editable && <div className="flex flex-wrap gap-2"><Link className={button} href={href({ create: '1', template: 'temu-operations' })}>从 Temu 运营模板新建</Link>
+        <Link className={button} href={href({ create: '1', template: 'temu-product-images' })}>从商品图模板新建</Link>
+        <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground" href={href({ create: '1' })}>新建智能体</Link></div>}
     </header>
     <div className="grid items-start gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
       <aside className={panel} aria-label="智能体目录"><h2 className="mb-3 font-semibold">智能体目录</h2>
@@ -79,8 +92,9 @@ async function studio(query: Query, workspaceId: string, actorId: string) {
             {draft.latestVersion > 0 && <Link className={release ? 'font-semibold text-primary' : ''}
               href={href({ ...active, version: String(draft.latestVersion) })}>发布版本与测试</Link>}
           </nav>}
-          {!release && <div className="mt-4"><Editor key={workspaceId + ':' + (draft?.id ?? 'new') + ':' + draft?.revision}
-            workspaceId={workspaceId} draft={draft} editable={editable} /></div>}
+          {!release && <div className="mt-4"><Editor key={workspaceId + ':' + (draft?.id ?? query.template ?? 'new') + ':' + draft?.revision}
+            workspaceId={workspaceId} draft={draft} editable={editable} models={deployedModels()}
+            template={creating ? agentTemplate(query.template) : undefined} /></div>}
           {release && draft && current && <>
             <div className="flex flex-wrap gap-2" aria-label="发布历史">
               {versions.items.map(item => <Link key={item.version} href={href({ ...active, version: String(item.version), history_offset: String(historyOffset) })}
@@ -108,6 +122,8 @@ async function studio(query: Query, workspaceId: string, actorId: string) {
                   <p className="whitespace-pre-wrap break-words">{current[key]}</p></div>
               </dd></div>)}</dl>
           </>}
+          <ConfigurationActions key={[draft?.id, draft?.revision, release?.version].join(':')} workspaceId={workspaceId} editable={editable}
+            source={draft ? { id: draft.id, revision: draft.revision, version: release?.version, definition: release?.definition ?? draft.definition } : undefined} />
         </section>}
         {release && runnable && <TestPanel key={workspaceId + ':' + release.agentId + ':' + release.version}
           workspaceId={workspaceId} actorId={actorId} agentId={release.agentId} version={release.version} />}

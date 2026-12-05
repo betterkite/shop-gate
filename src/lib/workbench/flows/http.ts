@@ -3,12 +3,12 @@ import { requireWorkbenchAccess, workbenchError, WorkbenchProblem, type Workbenc
 import { limitedBody } from '@/lib/workbench/connections/bounded-text';
 import { FlowError } from './design';
 
-export async function endpoint(request: Request, mode: WorkbenchMode, handler: (actor: WorkbenchAccess) => Promise<unknown>) {
+export async function endpoint(request: Request, mode: WorkbenchMode, handler: (actor: WorkbenchAccess) => Promise<unknown>, status = 200) {
   try {
     const scopes = new URL(request.url).searchParams.getAll('workspace_id');
     if (scopes.length !== 1 || !scopes[0]) throw new FlowError('请指定工作空间');
     const actor = await requireWorkbenchAccess(request.headers, scopes[0], mode);
-    return Response.json(await handler(actor), { headers: { 'Cache-Control': 'no-store' } });
+    return Response.json(await handler(actor), { status, headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return workbenchError(error instanceof FlowError ? new WorkbenchProblem(error.status, error.message) : error);
   }

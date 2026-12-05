@@ -9,7 +9,9 @@ import { createAgent, publishAgent, updateAgent } from '@/lib/workbench/agents/r
 import { createAgentExecutor } from '@/lib/workbench/agents/runtime';
 import { getRun, publishFlow, saveFlow } from '@/lib/workbench/flows/store';
 import { createChatTick } from '@/lib/workbench/chat/runtime';
-import { getChat } from '@/lib/workbench/chat/store';
+import { recheckWorkbenchActor } from '@/lib/workbench/access';
+import { changeChat, readShared } from '@/lib/workbench/chat/controls';
+import { tickContinuations, getChat } from '@/lib/workbench/chat/store';
 import type { ChatAction } from '@/lib/workbench/chat/contracts';
 
 let db: PrismaClient;
@@ -98,11 +100,7 @@ describe.runIf(process.env.SHOPGATE_CHAT_TEST_POSTGRES === '1')(
     let fixtureDb: Awaited<ReturnType<typeof openWorkbenchDatabase>>;
     beforeAll(async () => {
       vi.stubEnv('SHOPGATE_AUTH_MODE', 'local');
-      fixtureDb = await openWorkbenchDatabase([
-        '20261204010100_workbench_agents',
-        '20261204010200_workbench_flows',
-        '20261204010700_workbench_chat',
-      ], { legacy: true });
+      fixtureDb = await openWorkbenchDatabase('product');
       db = new PrismaClient({ datasourceUrl: fixtureDb.url });
       const profile = await db.permissionProfile.create({
         data: {
@@ -137,6 +135,76 @@ describe.runIf(process.env.SHOPGATE_CHAT_TEST_POSTGRES === '1')(
         },
       });
     }, 60000);
+    it('keeps a queued follow-up and its acceptance criteria in the same chat and revokes shared access', async () => {
+      const id = await released();
+      const { chatId } = await asked(start(id));
+      const model = adapter();
+      await changeChat(team, chatId, { action: 'intent', goal: '复核库存', acceptance: '列出数据日期', revision: 0 });
+      await expect(changeChat(team, chatId, { action: 'intent', goal: '', acceptance: '', revision: 0 })).rejects.toThrow('已更新');
+      const job = { action: 'queue' as const, question: '复核库存明细', requestId: randomUUID() };
+      expect(await changeChat(team, chatId, job)).toEqual(await changeChat(team, chatId, job));
+      expect((await getChat(team, chatId)).continuations).toHaveLength(1);
+      await tickContinuations();
+      expect((await getChat(team, chatId)).chat.turnCount).toBe(1);
+      await model.tick();
+      await tickContinuations();
+      expect((await getChat(team, chatId)).chat.turnCount).toBe(2);
+      expect((await getChat(team, chatId)).continuations).toHaveLength(0);
+      await model.tick();
+      expect(JSON.stringify(model.requests.at(-1))).toContain('列出数据日期');
+      const reader = { ...team, actorId: 'lin' };
+      await expect(changeChat(reader, chatId, job)).rejects.toThrow();
+      const share = await changeChat(team, chatId, { action: 'share', enable: true });
+      const sharedId = 'sharedId' in share ? share.sharedId : null;
+      expect(sharedId).toBeTruthy();
+      const shared = await readShared(reader, sharedId!);
+      expect(shared.turns.map(x => x.question)).toEqual(['本周库存？','复核库存明细']);
+      await changeChat(team, chatId, { action: 'share', enable: false });
+      await expect(readShared(reader, sharedId!)).rejects.toThrow();
+    });
+
+    it('requires live membership for both sides of a shared link even when the actors are platform admins', async () => {
+      const workspaceId = randomUUID();
+      const source = { workspaceId, actorId: randomUUID() };
+      const viewer = { workspaceId, actorId: randomUUID() };
+      const owner = { workspaceId, actorId: 'lin' };
+      for (const { actorId } of [source, viewer]) {
+        await db.authUser.create({ data: { id: actorId, name: actorId, email: actorId + '@example.invalid', role: 'admin' } });
+      }
+      await db.project.create({ data: { id: workspaceId, name: '成员范围 fixture', ownerId: owner.actorId,
+        memberships: { create: { userId: source.actorId, role: 'editor' } } } });
+      const chatId = randomUUID();
+      await db.workbenchChat.create({ data: { ...source, id: chatId, agentId: 'fixture', version: 1,
+        agentName: '共享助手', title: '仅空间内可见' } });
+      await db.$executeRaw`INSERT INTO workbench_chat_turns
+        (id,workspace_id,actor_id,chat_id,seq,request_id,question,context,status,answer,finished_at)
+        VALUES (${randomUUID()},${workspaceId},${source.actorId},${chatId},1,${randomUUID()},'问题','{}','completed','空间内答复',now())`;
+      const share = await changeChat(source, chatId, { action: 'share', enable: true });
+      if (!('sharedId' in share) || !share.sharedId) throw new Error('Fixture requires a shared link');
+      const link = share.sharedId;
+      const visible = { title: '仅空间内可见', turns: [{ seq: 1, question: '问题', answer: '空间内答复' }] };
+      await expect(readShared(owner, link)).resolves.toMatchObject(visible);
+      await expect(recheckWorkbenchActor(workspaceId, viewer.actorId, 'read')).resolves.toBeUndefined();
+      await expect(readShared(viewer, link)).rejects.toMatchObject({ status: 404 });
+      const membership = await db.projectMembership.create({ data: { projectId: workspaceId, userId: viewer.actorId, role: 'viewer' } });
+      await expect(readShared(viewer, link)).resolves.toMatchObject(visible);
+      for (const actorId of [viewer.actorId, source.actorId]) {
+        await db.authUser.update({ where: { id: actorId }, data: { banned: true } });
+        await expect(readShared(viewer, link)).rejects.toMatchObject({ status: 403 });
+        await db.authUser.update({ where: { id: actorId }, data: { banned: false } });
+      }
+      await db.projectMembership.delete({ where: { id: membership.id } });
+      await expect(readShared(viewer, link, 2)).rejects.toMatchObject({ status: 404 });
+
+      await db.projectMembership.delete({ where: { projectId_userId: { projectId: workspaceId, userId: source.actorId } } });
+      await expect(recheckWorkbenchActor(workspaceId, source.actorId, 'read')).resolves.toBeUndefined();
+      await expect(readShared(owner, link)).rejects.toMatchObject({ status: 404 });
+      await db.projectMembership.create({ data: { projectId: workspaceId, userId: source.actorId, role: 'editor' } });
+      await expect(readShared(owner, link)).resolves.toMatchObject(visible);
+      await changeChat(source, chatId, { action: 'share', enable: false });
+      await expect(readShared(owner, link, 2)).rejects.toMatchObject({ status: 404 });
+    });
+
     afterAll(async () => {
       await db?.$disconnect();
       await fixtureDb?.close();

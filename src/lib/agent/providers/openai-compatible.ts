@@ -73,6 +73,10 @@ export class OpenAICompatibleProvider implements PiAgentModelProvider {
     });
   }
 
+  costInputBytes(request: PiAgentModelRequest) {
+    return this.delegate.costInputBytes({ ...request, messages: mergeLeadingSystemMessages(request.messages) });
+  }
+
   async *complete(request: PiAgentModelRequest): AsyncGenerator<PiAgentModelEvent> {
     try {
       yield* this.delegate.complete({

@@ -4,8 +4,13 @@ import { prisma } from '@/lib/db/client';
 import { assertStructuralQuotaCapacity, createTransactionalQuotaService, QuotaError } from '@/lib/quota/service';
 import { AgentStudioError, limits, type AgentScope, type ScopedInput } from './contracts';
 
+import type { ModelUsage, TokenBudget } from './meter';
+
+import type { ChatExecution } from '@/lib/workbench/chat/events/contracts';
+import type { SkillTrialContext } from '@/lib/workbench/library/skill-loading/contracts';
+
 export type ExecutionInput = AgentScope & ScopedInput & {
-  agentId: string; version: number; operationId: string; signal: AbortSignal;
+  agentId: string; version: number; operationId: string; signal: AbortSignal; chatTurnId?: string; chat?: ChatExecution; skillTrial?: SkillTrialContext;
 };
 const metric = 'llm.total_tokens.monthly';
 const reservationKey = (id: string) => `workbench-agent:${id}:tokens`;
@@ -16,10 +21,17 @@ type Operation = {
   failure: string | null; finished_at: Date | null;
 };
 
-export async function startOperation(input: ExecutionInput, checkProvider: () => void) {
+export async function startOperation(input: ExecutionInput, checkProvider: () => void, budget: TokenBudget = limits) {
   const { workspaceId, operationId, actorId, agentId, version, instruction, context } = input;
-  const hash = createHash('sha256').update(JSON.stringify([actorId, agentId, version, instruction, context])).digest('hex');
+  const identity: unknown[] = [actorId, agentId, version, instruction, context];
+  if (input.chat && (input.chat.answers.length || input.chat.redo)) identity.push({ answers: input.chat.answers, redo: input.chat.redo });
+  if (budget.maxCostCents !== undefined && input.chatTurnId) identity.push({ chatTurnId: input.chatTurnId });
+  if (input.skillTrial) identity.push({ skillTrial: input.skillTrial });
+  const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   return prisma.$transaction(async tx => {
+    // Serialize admissions and settlements for this actor before taking operation or quota locks.
+    // NO KEY UPDATE also conflicts with other PI admission locks while allowing foreign-key checks.
+    await tx.$queryRaw`SELECT id FROM auth_users WHERE id = ${actorId} FOR NO KEY UPDATE`;
     const id = randomUUID();
     const inserted = await tx.$executeRaw`INSERT INTO workbench_agent_operations
       (id, workspace_id, operation_id, actor_id, agent_id, version, input_hash)
@@ -27,8 +39,16 @@ export async function startOperation(input: ExecutionInput, checkProvider: () =>
       ON CONFLICT (workspace_id, operation_id) DO NOTHING`;
     if (inserted) {
       checkProvider();
-      // Structural concurrency is evaluated under the same actor lock as the other PI entry points.
-      await tx.$queryRaw`SELECT id FROM auth_users WHERE id = ${actorId} FOR UPDATE`;
+      if (budget.maxCostCents !== undefined) {
+        const turn = input.chatTurnId ? 'chat:' + input.chatTurnId : 'operation:' + operationId;
+        const [ledger] = await tx.$queryRaw<{ id: string }[]>`INSERT INTO workbench_agent_turn_budgets
+          (id,workspace_id,actor_id,agent_id,version,turn_key,cap_cents,remaining_cents,rates)
+          SELECT id,workspace_id,actor_id,agent_id,version,${turn},${budget.maxCostCents},${budget.maxCostCents},rate_snapshot
+          FROM workbench_agent_operations WHERE id=${id}
+          ON CONFLICT (workspace_id,actor_id,agent_id,version,turn_key) DO UPDATE SET turn_key=excluded.turn_key RETURNING id`;
+        await tx.$executeRaw`UPDATE workbench_agent_operations SET turn_budget_id=${ledger.id},
+          rate_snapshot=(SELECT rates FROM workbench_agent_turn_budgets WHERE id=${ledger.id}) WHERE id=${id}`;
+      }
       const [running] = await tx.$queryRaw<{ count: bigint }[]>`SELECT count(*) AS count FROM workbench_agent_operations
         WHERE actor_id = ${actorId} AND state = 'running' AND id <> ${id}
         AND started_at >= CURRENT_TIMESTAMP - INTERVAL '2 minutes'`;
@@ -40,9 +60,10 @@ export async function startOperation(input: ExecutionInput, checkProvider: () =>
       const quota = createTransactionalQuotaService(tx);
       const owner = { actorUserId: actorId, projectId: workspaceId.startsWith('account:') ? null : workspaceId };
       await quota.consume({ ...owner, metric: 'agent.requests.daily', quantity: 1,
-        idempotencyKey: `workbench-agent:${id}:daily`, sourceType: 'workbench_agent', sourceId: id });
+        idempotencyKey: `workbench-agent:${id}:daily`, sourceType: 'workbench_agent', sourceId: id,
+        metadata: { workspaceId, agentId, version } });
       await quota.reserve({ ...owner,
-        metric, quantity: limits.inputTokens + limits.outputTokens,
+        metric, quantity: budget.inputTokens + budget.outputTokens,
         reservationTtlSeconds: 180, idempotencyKey: reservationKey(id),
       });
       return { id, fresh: true };
@@ -51,17 +72,51 @@ export async function startOperation(input: ExecutionInput, checkProvider: () =>
       FROM workbench_agent_operations WHERE workspace_id = ${workspaceId} AND operation_id = ${operationId}`;
     if (!existing || existing.input_hash !== hash) throw new AgentStudioError(409, '该操作编号已用于其他输入或版本。');
     return { id: existing.id, fresh: false };
+  }).catch(error => {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2010' && error.meta?.code === 'SG101') {
+      throw new AgentStudioError(429, '当前工作空间的每月模型预算不足。');
+    }
+    throw error;
   });
 }
 
-export async function recordObservedUsage(id: string, total: bigint) {
+function attribution(calls: ModelUsage[]) {
+  const measured = calls.filter(call => call.usageReported);
+  return JSON.stringify({
+    calls, inputTokens: measured.reduce((sum, call) => sum + call.inputTokens, 0),
+    outputTokens: measured.reduce((sum, call) => sum + call.outputTokens, 0),
+    unreportedAttempts: calls.length - measured.length,
+  });
+}
+
+export async function recordObservedUsage(id: string, total: bigint, calls?: ModelUsage[]) {
+  if (calls) {
+    // The daily request event exists before dispatch and survives a dispatcher crash.
+    // Update only its attribution, in the same statement as the cumulative recovery counter.
+    const count = await prisma.$executeRaw`WITH observed AS (
+      UPDATE workbench_agent_operations SET tokens = ${total}
+      WHERE id = ${id} AND state = 'running' AND tokens <= ${total} RETURNING id
+    ) UPDATE usage_events e SET metadata = e.metadata || ${attribution(calls)}::jsonb
+      FROM observed WHERE e.source_id = observed.id AND e.source_type = 'workbench_agent' AND e.metric = 'agent.requests.daily'`;
+    if (count !== 1) throw busy();
+    return;
+  }
   // Absolute, cumulative provider reports make a lost write acknowledgement safe to retry.
   const count = await prisma.$executeRaw`UPDATE workbench_agent_operations SET tokens = GREATEST(tokens, ${total})
     WHERE id = ${id} AND state = 'running'`;
   if (!count) throw busy();
 }
 
-export async function stageOutcome(id: string, text: string | null, failure: string | null, tokens: bigint) {
+export async function stageOutcome(id: string, text: string | null, failure: string | null, tokens: bigint, calls?: ModelUsage[]) {
+  if (calls) {
+    await prisma.$executeRaw`WITH staged AS (
+      UPDATE workbench_agent_operations SET state = 'accounting', finished_at = CURRENT_TIMESTAMP,
+        tokens = GREATEST(tokens, ${tokens}), result_text = ${text}, failure = ${failure}
+      WHERE id = ${id} AND state = 'running' RETURNING id
+    ) UPDATE usage_events e SET metadata = e.metadata || ${attribution(calls)}::jsonb
+      FROM staged WHERE e.source_id = staged.id AND e.source_type = 'workbench_agent' AND e.metric = 'agent.requests.daily'`;
+    return;
+  }
   await prisma.$executeRaw`UPDATE workbench_agent_operations SET state = 'accounting', finished_at = CURRENT_TIMESTAMP,
     tokens = GREATEST(tokens, ${tokens}), result_text = ${text}, failure = ${failure}
     WHERE id = ${id} AND state = 'running'`;
@@ -74,7 +129,10 @@ async function account(tx: Prisma.TransactionClient, row: Operation) {
     await quota.release({ reservationIdempotencyKey });
     return;
   }
+  const [request] = await tx.$queryRaw<{ metadata: Prisma.InputJsonObject }[]>`SELECT metadata FROM usage_events
+    WHERE source_type = 'workbench_agent' AND source_id = ${row.id} AND metric = 'agent.requests.daily'`;
   const event = {
+    metadata: request?.metadata ?? {},
     sourceType: 'workbench_agent', sourceId: row.id, occurredAt: row.finished_at!,
     usageEventIdempotencyKey: `workbench-agent:${row.id}:usage`,
   };
@@ -93,6 +151,9 @@ async function account(tx: Prisma.TransactionClient, row: Operation) {
 
 export async function finishOrReplay(id: string): Promise<{ text: string }> {
   const row = await prisma.$transaction(async tx => {
+    // Resolve the owner without locking the operation; take its row lock only after the actor lock.
+    await tx.$queryRaw`SELECT u.id FROM auth_users u JOIN workbench_agent_operations op ON op.actor_id = u.id
+      WHERE op.id = ${id} FOR NO KEY UPDATE OF u`;
     // A crashed dispatcher is never re-elected. After the hard runtime deadline
     // plus drain time, retries can close the hold using durable provider reports.
     await tx.$executeRaw`UPDATE workbench_agent_operations SET state = 'accounting',

@@ -7,6 +7,7 @@ import { resolveAgentRelease } from '@/lib/workbench/agents/runtime';
 import { pageOffset } from '@/lib/workbench/agents/http';
 import { checkLabels, pageSize } from '@/lib/workbench/evaluations/contracts';
 import { getReport, getSuite, listRuns, listSuites } from '@/lib/workbench/evaluations/store';
+import { SkillTrialForm } from './skill-trial';
 import { StartRun, SuiteEditor } from './forms';
 import { RunReport } from './report';
 
@@ -24,19 +25,20 @@ async function workspace(query: Query, workspaceId: string, actorId: string) {
   const offset = pageOffset(query.offset ?? null);
   const historyOffset = pageOffset(query.history_offset ?? null);
   const [directory, edit, run] = await Promise.all([listSuites(workspaceId, offset), permitted(workspaceId, actorId, 'edit'), permitted(workspaceId, actorId, 'run')]);
-  const create = query.view === 'new' && edit;
+  const create = (query.view === 'new' || query.view === 'from-chat') && edit;
   const selectedId = create ? undefined : query.suite_id ?? directory.items[0]?.id;
   const suite = selectedId && await getSuite(workspaceId, selectedId);
   const editing = edit && (create || query.view === 'edit' || !suite);
   const [release, history, report] = await Promise.all([
     suite ? resolveAgentRelease(workspaceId, suite.definition.agentId, suite.definition.baselineVersion) : undefined,
-    suite && !editing ? listRuns(workspaceId, suite.id, historyOffset) : undefined,
-    suite && !editing && query.run_id ? getReport(workspaceId, suite.id, query.run_id) : undefined,
+    suite && !editing ? listRuns(workspaceId, suite.id, historyOffset, edit ? actorId : undefined) : undefined,
+    suite && !editing && query.run_id ? getReport(workspaceId, suite.id, query.run_id, actorId) : undefined,
   ]);
   const baseline = release && { agentId: release.agentId, version: release.version, name: release.definition.name, label: releaseLabel(release.definition.name, release.version) };
   return <div className="mx-auto max-w-7xl space-y-5">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-2xl font-semibold">智能体回归评测</h1><p className="mt-1 text-sm text-muted-foreground">用相同的样本和检查比较已发布版本。</p></div>
+      {edit && <Link className={link} href={href({view:'from-chat'})+'#chat-samples'}>从我的对话创建样本</Link>}
       {edit && <Link className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground" href={href({view: 'new'})}>新建评测集</Link>}
     </header>
     <div className="grid items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
@@ -50,7 +52,7 @@ async function workspace(query: Query, workspaceId: string, actorId: string) {
       </aside>
       <div className="min-w-0 space-y-4">
         {editing && <section className={panel}><h2 className="text-lg font-semibold">{suite ? '编辑评测集' : '新建评测集'}</h2>
-          <SuiteEditor key={(suite && suite.id + ':' + suite.revision) || workspaceId} workspaceId={workspaceId} suite={suite || undefined} baseline={baseline} /></section>}
+          <SuiteEditor fromChat={query.view === 'from-chat'} key={(suite && suite.id + ':' + suite.revision) || workspaceId} workspaceId={workspaceId} suite={suite || undefined} baseline={baseline} /></section>}
         {!editing && suite && baseline && <>
           <section className={panel}><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">{suite.definition.name}</h2>
             {edit && <Link className={link} href={href({suite_id: suite.id, view: 'edit'})}>编辑样本与版本</Link>}</div>
@@ -59,7 +61,7 @@ async function workspace(query: Query, workspaceId: string, actorId: string) {
               {suite.definition.cases.map((sample, i) => <div key={i} className="mt-3 border-t pt-2"><strong>{sample.title}</strong>
                 <p className="whitespace-pre-wrap break-words">{sample.instruction}</p>{sample.context && <p className="whitespace-pre-wrap break-words text-muted-foreground">{sample.context}</p>}
                 <ul>{sample.checks.map((check, j) => <li key={j}>{checkLabels[check.kind]}「{check.value}」</li>)}</ul></div>)}</details>
-            {run && <StartRun key={suite.id + ':' + suite.revision} suite={suite} workspaceId={workspaceId} actorId={actorId} baseline={baseline} />}</section>
+            {run && <StartRun key={suite.id + ':' + suite.revision} suite={suite} workspaceId={workspaceId} actorId={actorId} baseline={baseline} />}{edit && run && <SkillTrialForm workspaceId={workspaceId} actorId={actorId} suite={suite} />}</section>
           {report && <RunReport key={report.id} initial={report} workspaceId={workspaceId} />}
           <section className={panel}><h2 className="font-semibold">运行历史</h2>
             {history && history.items.map(item => <Link key={item.id} className="block rounded-lg border p-3 text-sm hover:bg-accent"

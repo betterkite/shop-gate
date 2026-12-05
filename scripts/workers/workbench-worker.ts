@@ -4,20 +4,46 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { prisma } from '../../src/lib/db/client';
 import { tickFlows } from '../../src/lib/workbench/flows/runtime';
 import { tickAutomation } from '../../src/lib/workbench/automation/runtime';
+import { tickContinuations } from '../../src/lib/workbench/chat/store';
 import { tickChat } from '../../src/lib/workbench/chat/runtime';
 import { tickEvaluations } from '../../src/lib/workbench/evaluations/runtime';
 
-const lanes = { flows: tickFlows, automation: tickAutomation, chat: tickChat, evaluations: tickEvaluations };
+import { tickKnowledgeSync } from '../../src/lib/workbench/knowledge-sync/worker';
+import { tickImageReconciliation } from '../../src/lib/workbench/images/worker';
+import { tickInbound } from '../../src/lib/workbench/inbound/runtime';
+
+import { tickHooks } from '../../src/lib/workbench/hooks/runtime';
+import { tickChatRetention } from '../../src/lib/workbench/governance/retention';
+
+const lanes = {
+  flows: tickFlows,
+  automation: tickAutomation,
+  evaluations: tickEvaluations,
+  chat: async () => {
+    await tickContinuations();
+    return tickChat();
+  },
+  hooks: tickHooks,
+  retention: tickChatRetention,
+  knowledge: tickKnowledgeSync,
+  images: tickImageReconciliation,
+  inbound: tickInbound,
+};
 const stop = new AbortController();
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
 const once = process.argv.includes('--once');
 
 async function poll(name: string, tick: () => Promise<unknown>) {
   let nextHeartbeat = 0;
+  let nextScan = 0;
+  const interval = name === 'retention' ? 60_000 : name === 'knowledge' ? 30_000 : 0;
   let pollDelayMs = 1000;
   while (!stop.signal.aborted) {
     try {
-      await tick();
+      if (Date.now() >= nextScan) {
+        await tick();
+        nextScan = Date.now() + interval;
+      }
       if (Date.now() >= nextHeartbeat) {
         await prisma.$executeRaw`INSERT INTO workbench_worker_health (lane) VALUES (${name})
           ON CONFLICT (lane) DO UPDATE SET checked_at = clock_timestamp()`;

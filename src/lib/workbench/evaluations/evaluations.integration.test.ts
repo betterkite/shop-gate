@@ -8,6 +8,7 @@ import { OpenAICompatibleProvider } from '@/lib/agent/providers/openai-compatibl
 import { budget, type SuiteDefinition } from './contracts';
 import { enqueueEvaluation, getReport, getSuite, listRuns, listSuites, saveSuite } from './store';
 import { createEvaluationWorker } from './runtime';
+import { findCompletedTurns, sampleFromTurn } from './chat-samples';
 
 vi.mock('@/lib/db/client', async () => {
   const { PrismaClient } = await import('@prisma/client');
@@ -54,6 +55,49 @@ describe.skipIf(!process.env.PI_AGENT_TEST_DATABASE_URL)('version-bound evaluati
   });
   afterAll(async () => { await prisma.$disconnect(); });
 
+  it('copies only a completed turn belonging to the current actor and workspace into a fixed sample', async () => {
+    const other = randomUUID();
+    const title = '评测取样-' + randomUUID();
+    async function seed(ws: string, owner: string, status: 'completed' | 'failed' | 'queued', answer: string | null) {
+      const chat = randomUUID(), turn = randomUUID();
+      await prisma.$executeRaw`INSERT INTO workbench_chats(workspace_id,actor_id,id,agent_id,version,agent_name,title)
+        VALUES (${ws},${owner},${chat},${agentId},1,'货量助手',${title})`;
+      await prisma.$executeRaw`INSERT INTO workbench_chat_turns(id,workspace_id,actor_id,chat_id,seq,request_id,question,context,status,answer,finished_at)
+        VALUES (${turn},${ws},${owner},${chat},1,${randomUUID()},'核对库存','只属于会话的历史材料',${status},${answer},${status === 'queued' ? null : new Date()})`;
+      return { chat, turn };
+    }
+    const longAnswer = '库'.repeat(budget.expected - 1) + '📦五件';
+    const mine = await seed(workspaceId, actorId, 'completed', longAnswer);
+    const hidden = [
+      await seed(workspaceId, other, 'completed', '同空间他人'),
+      await seed('account:' + other, actorId, 'completed', '其他空间'),
+      await seed(workspaceId, actorId, 'failed', null),
+      await seed(workspaceId, actorId, 'queued', null),
+    ];
+    expect(await findCompletedTurns(scope, title, 0)).toEqual({
+      items: [{ id: mine.turn, title, seq: 1, question: '核对库存' }], nextOffset: null,
+    });
+    for (const item of hidden) await expect(sampleFromTurn(scope, item.turn, true)).rejects.toMatchObject({ status: 404 });
+    const draft = await sampleFromTurn(scope, mine.turn);
+    expect(draft).toMatchObject({ clipped: true, release: { agentId, version: 1 },
+      sample: { instruction: '核对库存', context: '', checks: [{ kind: 'contains', value: '库'.repeat(budget.expected - 1) }] } });
+    expect((await sampleFromTurn(scope, mine.turn, true)).sample.context).toBe('只属于会话的历史材料');
+    const longContext = '文'.repeat(budget.context - 1) + '📦续';
+    await prisma.$executeRaw`UPDATE workbench_chat_turns SET context=${longContext} WHERE id=${mine.turn}`;
+    const clippedContext = await sampleFromTurn(scope, mine.turn, true);
+    expect(clippedContext.sample.context).toBe('文'.repeat(budget.context - 1));
+    const frozen = JSON.stringify({ intent: { goal: '确认库存', acceptance: '说明缺失数据' },
+      messages: [{ role: 'user', content: '另一轮私人提问' }], attachments: [{ excerpt: '私人附件原文' }] });
+    await prisma.$executeRaw`UPDATE workbench_chat_turns SET context=${frozen} WHERE id=${mine.turn}`;
+    expect((await sampleFromTurn(scope, mine.turn)).sample.context).toBe('');
+    const approved = await sampleFromTurn(scope, mine.turn, true);
+    expect(approved.sample.context).toBe('目标：确认库存\n验收条件：说明缺失数据');
+    const suite = await saveSuite(workspaceId, { ...sampleSuite(), cases: [approved.sample] });
+    await prisma.$executeRaw`DELETE FROM workbench_chats WHERE workspace_id=${workspaceId} AND actor_id=${actorId} AND id=${mine.chat}`;
+    await expect(sampleFromTurn(scope, mine.turn)).rejects.toMatchObject({ status: 404 });
+    expect((await getSuite(workspaceId, suite.id)).definition.cases).toEqual([approved.sample]);
+  });
+
   it('freezes identical cases, compares outputs and checks, and preserves history after suite edits', async () => {
     const suite = await saveSuite(workspaceId, sampleSuite());
     const input = accepted(1, 2);
@@ -74,7 +118,13 @@ describe.skipIf(!process.env.PI_AGENT_TEST_DATABASE_URL)('version-bound evaluati
     expect(users[0]).toEqual(users[1]);
     expect(users[2]).toEqual(users[3]);
     expect(JSON.stringify(users)).not.toContain('保证有货');
-    const report = await getReport(workspaceId, suite.id, first.id);
+    const report = await getReport(workspaceId, suite.id, first.id, actorId);
+    expect(report.cells.map(cell => cell.calls)).toEqual(Array.from({ length: 4 }, () => [
+      expect.objectContaining({ model: PI_AGENT_DEFAULT_MODEL, stage: 'execution', turn: 1, attempt: 1, inputTokens: 10, outputTokens: 2 }),
+    ]));
+    expect(report.cells.map(cell => cell.recordedTokens)).toEqual([12, 12, 12, 12]);
+    const shared = await getReport(workspaceId, suite.id, first.id, randomUUID());
+    expect(shared.cells.every(cell => cell.calls?.length === 0 && cell.recordedTokens === null)).toBe(true);
     expect(report.cells.map(c => c.score)).toEqual([50, 100, 100, 100]);
     expect(report.cells[0]).toMatchObject({ output: '12 件，保证有货', checks: [true, false] });
     expect(report.differences).toEqual([{ scoreDelta: 50, changedChecks: [1], textDifference: { before: '12 件，保证有货', after: '有 12 件' } },

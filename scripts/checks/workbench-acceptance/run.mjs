@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
 const { values } = parseArgs({ options: {
-  directory: { type: 'string' }, port: { type: 'string' }, keep: { type: 'boolean' }, 'serve-only': { type: 'boolean' },
+  dependencies: { type: 'string' }, directory: { type: 'string' }, port: { type: 'string' }, keep: { type: 'boolean' }, 'serve-only': { type: 'boolean' },
   'omit-response-id': { type: 'boolean' },
 } });
 const source = await realpath(process.cwd());
@@ -22,6 +22,19 @@ const chrome = [chromium.executablePath(), '/Applications/Google Chrome.app/Cont
 assert(chrome, 'Install Playwright Chromium or a local Chrome browser before running acceptance');
 const port = Number(values.port ?? 0);
 assert(Number.isInteger(port) && port >= 0 && port <= 65535);
+// A local checkout may still contain dependencies from an earlier revision. Accept a clean
+// installation of this exact lockfile, and verify the packages actually installed there.
+const dependencyRoot = await realpath(values.dependencies ?? source);
+const sourceLock = await readFile(path.join(source, 'package-lock.json'), 'utf8');
+assert.equal(await readFile(path.join(dependencyRoot, 'package-lock.json'), 'utf8'), sourceLock, 'Dependency checkout has a different package lock');
+const expectedPackages = JSON.parse(sourceLock).packages;
+const installed = JSON.parse(await readFile(path.join(dependencyRoot, 'node_modules/.package-lock.json'), 'utf8')).packages;
+for (const [location, pkg] of Object.entries(installed)) {
+  if (!location) continue;
+  const expected = expectedPackages[location];
+  assert(expected && expected.version === pkg.version && expected.integrity === pkg.integrity,
+    'Installed dependency differs from package-lock.json: ' + location + '. Run npm ci or supply --dependencies with a clean installation.');
+}
 const cancellation = new AbortController();
 const interrupted = () => cancellation.abort();
 for (const name of ['SIGTERM', 'SIGINT']) process.on(name, interrupted);
@@ -32,7 +45,7 @@ async function run(root) {
   await mkdir(app);
   const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z', '--',
     'src', 'config', 'prisma', 'scripts', 'public', '*.config.js', '*.config.mjs', 'tailwind.config.ts',
-    'tsconfig.json', 'next-env.d.ts', 'package.json', 'package-lock.json', 'components.json',
+    'tsconfig.json', 'vitest.config.ts', 'next-env.d.ts', 'package.json', 'package-lock.json', 'components.json',
   ], { encoding: 'utf8' }).split('\0').filter(Boolean);
   // Product imports the versioned, shipped skills directly from these tracked assets.
   files.push(...execFileSync('git', ['ls-files', '-z', '--', '.pi/skills', '.pi/skill-packages',
@@ -52,9 +65,9 @@ async function run(root) {
   console.log('Isolated checkout:', app);
   const modules = path.join(app, 'node_modules');
   if (process.platform === 'darwin') {
-    execFileSync('cp', ['-cR', path.join(source, 'node_modules'), modules]);
+    execFileSync('cp', ['-cR', path.join(dependencyRoot, 'node_modules'), modules]);
   } else {
-    await cp('node_modules', modules, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    await cp(path.join(dependencyRoot,'node_modules'), modules, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
   }
   await mkdir(path.join(root, 'home'), { mode: 0o700 });
   await mkdir(path.join(root, 'scratch'), { mode: 0o700 });

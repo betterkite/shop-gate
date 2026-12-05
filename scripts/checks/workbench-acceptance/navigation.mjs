@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export async function checkNavigation(page, origin, workspace, directory) {
-  const expected = ['', 'agents', 'automation', 'connections', 'flows', 'chat', 'boards', 'library', 'evaluations', 'activity', 'projects']
+export async function checkNavigation(sessionPage, origin, workspace, directory) {
+  const expected = ['', 'agents', 'automation', 'connections', 'flows', 'chat', 'boards', 'library', 'evaluations', 'activity', 'projects', 'inbox', 'marketplace', 'environments', 'hooks', 'model-connections', 'files', 'studio', 'images', 'channels', 'knowledge-sync', 'governance']
     .map(section => section ? '/workbench/' + section : '/workbench').sort();
   const screens = [];
   const query = '?' + new URLSearchParams({ workspace_id: workspace });
   for (const size of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
-    await page.setViewportSize(size);
     for (const route of expected) {
+      // Give each direct URL a fresh document while retaining the authenticated session.
+      const page = await sessionPage.context().newPage();
+      await page.setViewportSize(size);
       const screen = { route, viewport: size.width };
       try {
         const target = origin + route + query;
@@ -45,6 +47,7 @@ export async function checkNavigation(page, origin, workspace, directory) {
       screen.screenshot = route.split('/').at(-1) + '-' + size.width + '.png';
       try { await page.screenshot({ path: path.join(directory, screen.screenshot), fullPage: true, timeout: 60000 }); }
       catch (error) { screen.error = [screen.error, error.message].filter(Boolean).join(' / '); }
+      await page.close();
       screens.push(screen);
       await writeFile(path.join(directory, 'navigation.json'), JSON.stringify(screens, null, 2));
     }

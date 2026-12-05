@@ -1,15 +1,18 @@
+import { Prisma } from '@prisma/client';
 import { recheckWorkbenchActor, WorkbenchProblem } from '@/lib/workbench/access';
 import { AgentStudioError, limits } from '@/lib/workbench/agents/contracts';
 import { executeAgentRelease } from '@/lib/workbench/agents/runtime';
 import { readConnection } from '@/lib/workbench/connections/runtime';
 import { FlowError } from './design';
+import { checkServiceRun } from './service-member';
 import { checkedOutput, claimNext, finishClaim, materials, ownsClaim, type Claim } from './execution';
 
 export { enqueueFlow, getFlowOutcome } from './store';
 
 async function execute(claim: Claim, signal: AbortSignal) {
   const { run, node } = claim;
-  await recheckWorkbenchActor(run.workspaceId, run.actorId, 'run');
+  if (run.serviceBinding) await checkServiceRun(run, run.serviceBinding);
+  else await recheckWorkbenchActor(run.workspaceId, run.actorId, 'run');
   if (!(await ownsClaim(claim))) throw new FlowError('节点执行权已失效');
   signal.throwIfAborted();
   const scope = { workspaceId: run.workspaceId, actorId: run.actorId, signal, operationId: run.id + ':' + node.id };
@@ -28,8 +31,19 @@ async function execute(claim: Claim, signal: AbortSignal) {
   return upstream;
 }
 
-async function workOne() {
-  const claim = await claimNext();
+async function executeClaim(claim: Claim, signal: AbortSignal) {
+  try { return await execute(claim, signal); }
+  catch (error) {
+    // The real agent ledger keys admission and settlement by run + node. A
+    // rolled-back admission can start, and a committed result can be settled,
+    // under the same operation ID. Leave ambiguous adapter errors to review.
+    if (claim.node.kind !== 'agent' || !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+      !(error.code === 'P2034' || (error.code === 'P2010' && ['40001','40P01'].includes(String(error.meta?.code))))) throw error;
+    return execute(claim, signal);
+  }
+}
+
+async function workOne(claim: Awaited<ReturnType<typeof claimNext>>) {
   if (!claim) return 0;
   if (claim === 'expired') return 1;
   const controller = new AbortController();
@@ -38,7 +52,10 @@ async function workOne() {
   const watch = setInterval(async () => {
     if (checking) return;
     checking = true;
-    try { if (!(await ownsClaim(claim))) controller.abort(); }
+    try {
+      if (!(await ownsClaim(claim))) controller.abort();
+      else if (claim.run.serviceBinding) await checkServiceRun(claim.run, claim.run.serviceBinding);
+    }
     catch { controller.abort(); }
     finally { checking = false; }
   }, 1000);
@@ -46,7 +63,10 @@ async function workOne() {
   try {
     const stopped = new Promise<never>((_, reject) => controller.signal.addEventListener('abort',
       () => reject(new FlowError('执行已中止，请核对节点结果')), { once: true }));
-    result = { output: await Promise.race([execute(claim, controller.signal), stopped]) };
+    const output = await Promise.race([executeClaim(claim, controller.signal), stopped]);
+    if (claim.run.serviceBinding) await checkServiceRun(claim.run, claim.run.serviceBinding);
+    controller.signal.throwIfAborted();
+    result = { output };
   } catch (error) {
     result = { error: error instanceof FlowError || error instanceof WorkbenchProblem || error instanceof AgentStudioError ? error.message : '节点执行失败，请检查成员权限、绑定版本和输入' };
   } finally {
@@ -57,8 +77,36 @@ async function workOne() {
   return 1;
 }
 
-// Keep a worker pass bounded even when new runs arrive continuously.
+// Commit the first claim before looking for the second. Otherwise SKIP LOCKED
+// can skip the only run even though it still has an independent, ready sibling.
 export async function tickFlows(): Promise<number> {
-  const counts = await Promise.all([workOne(), workOne()]);
-  return counts.reduce<number>((total, count) => total + count, 0);
+  const first = await claimNext();
+  if (!first) return 0;
+  // A fast branch can release its dependents immediately while the slower slot
+  // is occupied. Follow only this immutable DAG (at most 32 steps) during a pass.
+  let initialSteps = 2;
+  async function slot(initial: ReturnType<typeof claimNext>) {
+    let claim: Awaited<typeof initial>;
+    let count: number;
+    try {
+      claim = await initial;
+      count = await workOne(claim);
+    } finally {
+      initialSteps--;
+    }
+    if (!claim || claim === 'expired') return count;
+    while (initialSteps > 0) {
+      const next = await claimNext(claim.run);
+      if (!next) break;
+      count += await workOne(next);
+    }
+    return count;
+  }
+  const slots = await Promise.allSettled([slot(Promise.resolve(first)), slot(claimNext())]);
+  let completed = 0;
+  for (const result of slots) {
+    if (result.status === 'rejected') throw result.reason;
+    completed += result.value;
+  }
+  return completed;
 }

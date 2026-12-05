@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ReleaseOption } from '@/lib/workbench/agents/contracts';
+import { ChatSamplePicker } from './chat-sample-picker';
 import { budget, checkLabels, type Sample, type Suite, type SuiteDefinition } from '@/lib/workbench/evaluations/contracts';
 
 const field = 'mt-1 w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground';
@@ -55,7 +56,7 @@ function ReleaseSelect({ workspaceId, agentId, current, exclude, optional, onCha
   </div>;
 }
 
-export function SuiteEditor({ workspaceId, suite, baseline }: { workspaceId: string; suite?: Suite; baseline?: ReleaseOption }) {
+export function SuiteEditor({ workspaceId, suite, baseline, fromChat=false }: { workspaceId: string; suite?: Suite; baseline?: ReleaseOption; fromChat?:boolean }) {
   const router = useRouter();
   const [name, setName] = useState(suite?.definition.name ?? '');
   const [release, setRelease] = useState(baseline);
@@ -78,6 +79,17 @@ export function SuiteEditor({ workspaceId, suite, baseline }: { workspaceId: str
   }
   return <form onSubmit={event => { event.preventDefault(); void save(); }}>
     <fieldset disabled={busy} className="space-y-4">
+      <ChatSamplePicker key={fromChat ? 'from-chat' : 'editor'} workspaceId={workspaceId} initiallyOpen={fromChat} disabled={cases.length >= budget.cases}
+        onImport={({sample,release:origin,clipped})=>{
+          setName(current => current.trim() ? current : sample.title);
+          setRelease(current => current ?? origin);
+          setCases(items => {
+            if (items.length >= budget.cases) return items;
+            const empty = items.length === 1 && JSON.stringify(items[0]) === JSON.stringify(newCase());
+            return empty ? [sample] : [...items, sample];
+          });
+          setNotice(clipped ? '已复制有长度限制的节选。请核对指令、材料和期望检查后保存。' : '已复制到草稿，请核对并保存评测集。');
+        }}/>
       <label className="block text-sm">评测集名称<input className={field} value={name} maxLength={80} required onChange={e => setName(e.target.value)} /></label>
       <div className="text-sm">基准发布版本<ReleaseSelect workspaceId={workspaceId} current={release} onChange={setRelease} /></div>
       {cases.map((sample, i) => <fieldset key={i} className="space-y-3 rounded-lg border p-4 text-sm">

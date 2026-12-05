@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { attachmentSelection, type ChatAttachment } from './file-contracts';
 import { identifier, limits, versionNumber } from '@/lib/workbench/agents/contracts';
 
 export type Scope = { workspaceId: string; actorId: string };
@@ -18,8 +19,13 @@ export interface ChatSummary {
   agentName: string;
   version: number;
   turnCount: number;
+  goal?: string;
+  acceptance?: string;
+  intentRevision?: number;
+  sharedId?: string | null;
 }
 export interface Turn {
+  attachments?: ChatAttachment[];
   id: string;
   seq: number;
   question: string;
@@ -33,6 +39,7 @@ export interface ChatPage {
   chat: ChatSummary;
   turns: Turn[];
   hasOlder: boolean;
+  continuations?: {id: string; question: string; attachments?: ChatAttachment[]}[];
 }
 export interface FlowChoice {
   id: string;
@@ -43,6 +50,7 @@ export const selections = { question: '仅问题', reply: '仅回复', both: '�
 export type Selection = keyof typeof selections;
 
 const ask = {
+  attachments: attachmentSelection.optional(),
   request_id: z.uuid(),
   question: z
     .string()

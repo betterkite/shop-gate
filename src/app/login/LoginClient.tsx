@@ -3,6 +3,7 @@
 import { ArrowRight, BarChart3, LockKeyhole, ShieldCheck, Sparkles } from 'lucide-react';
 import { FormEvent, useState } from 'react';
 
+import { GithubAccount } from '@/components/auth/GithubAccount';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -10,15 +11,17 @@ import { authClient } from '@/lib/auth/client';
 import { resolveLoginEmail } from '@/lib/auth/login-identity';
 
 function safeNextPath(value: string | undefined): string {
-  return value?.startsWith('/') && !value.startsWith('//') ? value : '/';
+  return value?.startsWith('/') && !value.startsWith('//') && !value.includes('\\') && !/[\x00-\x1f]/.test(value) ? value : '/';
 }
 
 export default function LoginClient({
   nextPath,
+  githubEnabled,
   rememberMe,
   developmentAdmin,
 }: {
   nextPath?: string;
+  githubEnabled?: boolean;
   rememberMe: boolean;
   developmentAdmin: { login: string; email: string } | null;
 }) {
@@ -144,6 +147,7 @@ export default function LoginClient({
                 {!isSubmitting ? <ArrowRight className="h-4 w-4" /> : null}
               </Button>
             </form>
+            {githubEnabled && <div className="mt-3"><GithubAccount mode="login" callback={safeNextPath(nextPath)} /></div>}
 
             <div className="mt-8 rounded-2xl border border-border/75 bg-muted/45 p-4">
               <div className="flex items-start gap-3">

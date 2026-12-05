@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "policy": {
-    "targetCoreSkillCount": 12,
+    "targetCoreSkillCount": 13,
     "packageFormat": "tgz",
     "packageDir": ".pi/skill-packages",
     "description": "Shop Gate Skills 仅使用已登记的规范 ID 和当前版本合同；新增能力优先并入现有核心 Skill，避免重复注册。"
@@ -440,6 +440,29 @@
         "references/scenario_templates.md",
         "references/visual_judgement.md",
         "references/dashboard-data-contract.md"
+      ]
+    },
+    {
+      "id": "commerce-product-images",
+      "name": "商品图生成与修改",
+      "version": "1.0.0",
+      "status": "stable",
+      "scope": "commerce",
+      "boundary": "通过已授权的商品图工具准备待确认方案。",
+      "inputs": [
+        "图片用途与授权素材"
+      ],
+      "outputs": [
+        "待确认方案链接"
+      ],
+      "scripts": [
+        "scripts/file_digest.py"
+      ],
+      "references": [
+        "references/review.md"
+      ],
+      "validation": [
+        "实际出图由用户确认方案后执行。"
       ]
     }
   ]

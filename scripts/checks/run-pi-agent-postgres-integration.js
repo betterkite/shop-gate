@@ -43,6 +43,12 @@ const vitestBin = path.join(path.dirname(vitestPackage), 'vitest.mjs');
 const { requiredControls, verifyRuntimeControls } = require('./runtime-control-cases');
 const runtimeOnly = process.argv.includes('--run-runtime-controls');
 const workbenchRoots = ['src/lib/workbench', 'src/app/api/workbench'];
+const { studioBrowserSuite, verifyStudioBrowserSuite } = require('./studio-browser-suite');
+const withStudioBrowser = process.argv.includes('--with-studio-browser');
+const requiredWorkbenchSuites = [
+  'src/app/api/workbench/studio/studio.integration.test.ts',
+  'src/app/api/workbench/chat/memory/memory.integration.test.ts',
+];
 const testFiles = runtimeOnly ? Object.keys(requiredControls) : [
   'src/lib/agent/runtime/prisma-repository.integration.test.ts',
   'src/lib/services/pi-agent-tool-approval-store.integration.test.ts',
@@ -58,6 +64,7 @@ const testFiles = runtimeOnly ? Object.keys(requiredControls) : [
     .sort()
     .map(file => path.join(root, file))),
 ];
+if (withStudioBrowser) testFiles.push(studioBrowserSuite);
 const reports = fs.mkdtempSync(path.join(os.tmpdir(), 'shopgate-agent-pg-report-'));
 let exitCode = 1;
 try {
@@ -65,9 +72,11 @@ try {
   // Serialize files so the verifier only services one suite's connections at a time.
   // Concurrency inside individual claim, lease and idempotency tests is unchanged.
   const workbenchFlags = runtimeOnly ? {} : Object.fromEntries(
-    ['FLOWS', 'AUTOMATION', 'BOARDS', 'CONNECTIONS', 'LIBRARY', 'CHAT', 'PROJECT_STUDIO']
+    ['FLOWS', 'AUTOMATION', 'BOARDS', 'CONNECTIONS', 'LIBRARY', 'CHAT', 'CHAT_MEMORY', 'PROJECT_STUDIO', 'STUDIO']
       .map(name => ['SHOPGATE_' + name + '_TEST_POSTGRES', '1'])
   );
+  // This Chromium suite uses its own document fixture. No application build or server is needed.
+  if (withStudioBrowser) workbenchFlags.SHOPGATE_STUDIO_TEST_BROWSER = '1';
   const result = spawnSync(process.execPath, [vitestBin, 'run', '--no-file-parallelism', ...testFiles,
     '--reporter=default', '--reporter=json', `--outputFile=${reportPath}`], {
     cwd: process.cwd(),
@@ -76,7 +85,17 @@ try {
   });
   if (result.error) throw result.error;
   const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  if (withStudioBrowser) verifyStudioBrowserSuite(report, process.cwd());
   if (runtimeOnly) verifyRuntimeControls(report, process.cwd());
+  if (!runtimeOnly) {
+    for (const file of requiredWorkbenchSuites) {
+      const suites = report.testResults.filter(suite => path.resolve(suite.name) === path.resolve(file));
+      if (suites.length !== 1 || !suites[0].assertionResults.length
+          || suites[0].assertionResults.some(test => test.status !== 'passed')) {
+        throw new Error('Required suite did not execute and pass: ' + file);
+      }
+    }
+  }
   if (result.signal || result.status !== 0) {
     throw new Error(`Vitest failed: ${result.signal ?? result.status}`);
   }

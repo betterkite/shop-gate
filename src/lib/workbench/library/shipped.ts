@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { entries } from 'tar';
+import { inspectArchive, readArchiveFile } from './skill-loading/archive';
 import registry from '../../../../.pi/skills.registry.json';
 import changelog from '../../../../.pi/skills.changelog.json';
 import lock from '../../../../.pi/skills.lock.json';
@@ -25,21 +23,15 @@ function releaseInfo(title: string, version: string, date: string): VersionInfo 
     publishedAt: date,
   };
 }
-// Parse only SKILL.md from registered release snapshots. No files are extracted or executed.
+// The catalog and runtime validate the same bounded archive before displaying its SKILL.md.
 async function skillMarkdown(skillId: string, version: string, expectedHash?: string) {
-  const archive = await readFile(
+  const archive = await readArchiveFile(
     path.join(process.cwd(), '.pi/skill-packages/versions', skillId, version + '.tgz'),
   );
-  const hash = createHash('sha256').update(archive).digest('hex');
-  if (expectedHash && hash !== expectedHash) throw new Error('内置技能快照校验失败。');
-  const chunks: Buffer[] = [];
-  for await (const entry of entries(archive, { strict: true })) {
-    if (entry.type === 'File' && entry.path === skillId + '/SKILL.md' && entry.size > 0) {
-      chunks.push(Buffer.from(await entry.bytes()));
-    }
-  }
-  if (!chunks.length) throw new Error('内置技能快照缺少 SKILL.md。');
-  return { text: Buffer.concat(chunks).toString('utf8'), hash };
+  const { skillId: root, markdown, digest } = await inspectArchive(archive);
+  if (root !== skillId || (expectedHash && digest !== expectedHash))
+    throw new Error('内置技能快照校验失败。');
+  return { text: markdown, hash: digest };
 }
 async function loadCatalog(): Promise<Shipped[]> {
   const skills = await Promise.all(
@@ -64,6 +56,7 @@ async function loadCatalog(): Promise<Shipped[]> {
           release,
           text: snapshot.text,
           keywords: [skill.id, info.summary, ...info.changes].join(' '),
+          packageSha256: snapshot.hash,
           source: `.pi/skill-packages/versions/${skill.id}/${info.version}.tgz · SHA-256 ${snapshot.hash}`,
         };
       });

@@ -44,6 +44,7 @@ Shop Gate 的 skills 采用“少量规范 Skill ID + tgz 包发布 + PI Agent r
 | `commerce-market-data` | 零售数据查询：漏斗、类目排行、商品列表、库存风险、渠道与日度摘要 |
 | `commerce-master-data` | 商品主数据：价格、库存、品牌、店铺与类目信息 |
 | `commerce-metrics` | 经营指标：转化、环比、占比、结构与经营趋势模板 |
+| `commerce-product-images` | 已发布助手启用 `prepare_product_image` 后装载，用于生成或修改商品图方案，交由用户确认 |
 | `commerce-rule-review` | 规则校验、口径核对与限制说明 |
 | `data-quality` | 来源、时效、缺失字段、异常值和证据文件 |
 | `platform-ui-product-design` | 主平台 UI、控制台、组件状态和响应式体验 |
@@ -143,7 +144,7 @@ npm run check:skills
 
 如果修改影响 PI Agent 的执行顺序、阶段、工具依赖或 reference 选择，还必须同步更新 `config/pi-agent-skill-capsules.json`。纯背景说明、长示例和平台脚本说明不应复制进 capsule。
 
-Workspace 回答展示由 `workspaceResponseContract` 统一治理。所有 Skill 继承同一套五阶段协议，只贡献本领域可验证事实、真实缺口和下一步；不得各自复制识别表、重启阶段编号或输出占位式执行文案。该共享合同是平台展示元数据，不进入模型的 capsule 文本，因此同步 12 个核心 Skill 不会产生 12 份重复 Token。
+Workspace 回答展示由 `workspaceResponseContract` 统一治理。所有 Skill 继承同一套五阶段协议，只贡献本领域可验证事实、真实缺口和下一步；不得各自复制识别表、重启阶段编号或输出占位式执行文案。该共享合同是平台展示元数据，不进入模型的 capsule 文本，因此同步核心 Skill 时不会重复注入该合同。
 
 如果一次修改多个核心 skill，可运行：
 

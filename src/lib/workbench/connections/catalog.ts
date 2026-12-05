@@ -1,3 +1,6 @@
+import { allowedArguments,type Argument } from './mcp-arguments';
+import { runnerCatalog, type Runner } from '../environments/registry';
+import { braveSearchUrl } from '../research/search';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { WorkbenchProblem } from '@/lib/workbench/access';
@@ -5,7 +8,7 @@ import { inspectDescription, safeField, safeRoute, type ReadOperation } from './
 import type { CatalogItem, OpenApiService } from './types';
 
 // These read contracts accept one plain search term. Tool discovery cannot add authority.
-const readMethods = ['search_catalog', 'lookup_product', 'search_orders', 'search_tables', 'query_metric'] as const;
+const readMethods = ['search_catalog', 'lookup_product', 'search_orders', 'search_tables', 'query_metric', 'temu_daily_report'] as const;
 const common = {
   id: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
   label: z.string().trim().min(1).max(80),
@@ -30,12 +33,17 @@ const openapi = z.strictObject({
 });
 const manifest = z.array(z.union([
   openapi,
+  z.strictObject({...common,adapter:z.literal('mcp'),method:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,100}$/),credentialRef,
+    arguments:allowedArguments}),
+  z.strictObject({ ...common, adapter: z.literal('brave-search'), method: z.literal('search_web'), credentialRef: credentialRef.unwrap() }),
   z.strictObject({ ...read, adapter: z.enum(['data', 'mcp']) }),
   z.strictObject({ ...common, credentialRef, adapter: z.literal('webhook') }),
   z.strictObject({ ...common, adapter: z.enum(['wxwork', 'feishu', 'dingtalk']) }),
 ])).max(128);
 
 export interface Target {
+  runner?: Runner;
+  arguments?: Argument[];
   operation?: ReadOperation & { responseFields: string[] };
   item: CatalogItem;
   revision: string;
@@ -47,6 +55,7 @@ function fixedUrl(value: string | undefined, adapter: string): string | undefine
   if (!value || value.length > 4096) return;
   try {
     const u = new URL(value);
+    if (adapter === 'brave-search') return u.href === braveSearchUrl ? u.href : undefined;
     const serviceEndpoint = ['data', 'mcp', 'webhook', 'openapi'].includes(adapter);
     const local = ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname);
     if (u.username || u.password || u.hash || (u.protocol !== 'https:' && !(serviceEndpoint && local && u.protocol === 'http:'))) return;
@@ -68,6 +77,8 @@ const builtins: CatalogItem[] = [
 export function resolveCatalog(workspaceId: string, env: Readonly<Record<string, string | undefined>> = process.env) {
   const targets: Target[] = builtins.map(item => ({ item, revision: '1' }));
   const openapiServices: OpenApiService[] = [];
+  try { targets.push(...runnerCatalog(workspaceId,env.SHOPGATE_WORKBENCH_RUNNERS)); }
+  catch { throw new ConnectionError(503,'CATALOG_INVALID','运行环境配置无效。'); }
   const raw = env.SHOPGATE_WORKBENCH_CONNECTIONS;
   if (!raw) return { targets, openapiServices };
   let rows;
@@ -104,8 +115,9 @@ export function resolveCatalog(workspaceId: string, env: Readonly<Record<string,
       }
       continue;
     }
-    const revision = createHash('sha256').update(JSON.stringify([row.adapter, method, row.endpointRef, url, tokenRef])).digest('hex');
-    targets.push({ item: { id: row.id, label: row.label, adapter: row.adapter, method,
+    const revision = createHash('sha256').update(JSON.stringify([row.adapter, method, row.endpointRef, url, tokenRef, ...('arguments' in row?[row.arguments]:[])])).digest('hex');
+    targets.push({ ...('arguments' in row && {arguments:row.arguments}), item: { id: row.id, label: row.label, adapter: row.adapter, method,
+      ...('arguments' in row && {arguments:row.arguments}),
       capability: 'method' in row ? 'read' : 'deliver', ready: Boolean(url) && validToken }, revision, url, token });
   }
   return { targets, openapiServices };

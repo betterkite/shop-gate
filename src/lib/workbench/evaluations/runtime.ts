@@ -42,9 +42,11 @@ export function createEvaluationWorker(execute: typeof executeAgentRelease, only
     try {
       if (claim.attempts > budget.attempts) throw new WorkbenchProblem(409, '后台任务已多次中断，本项停止运行。');
       await recheckWorkbenchActor(workspaceId, actorId, 'run');
+      if (snapshot.skillTrial) await recheckWorkbenchActor(workspaceId, actorId, 'edit');
       const { text } = await execute({
         workspaceId, actorId, agentId: release.agentId, version: release.version,
         instruction: sample.instruction, context: sample.context,
+        ...(snapshot.skillTrial && {skillTrial: {runId, ordinal}}),
         signal: AbortSignal.timeout(limits.timeoutMs + 5000), operationId: `evaluation:${runId}:${ordinal}`,
       });
       if (!text.trim() || !text.isWellFormed() || text.includes('\0') || text.length > limits.output) {

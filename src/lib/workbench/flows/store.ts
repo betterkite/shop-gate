@@ -1,3 +1,4 @@
+import { pendingReviewRows } from './pending';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -17,7 +18,11 @@ export interface RunRow extends Actor {
   input: string;
   progress: NodeProgress[];
   status: RunSummary['status'];
-  claimId: string | null;
+  nodeClaims: { nodeId: string; token: string; expiresAt: number }[];
+  legacyClaimId: string | null;
+  readyAt: Date;
+  databaseTime: Date;
+  serviceBinding: string | null;
 }
 const flowColumns = Prisma.sql`id, name, revision, latest_version AS "latestVersion"`;
 const runColumns = Prisma.sql`r.id, r.flow_id AS "flowId", r.actor_id AS "actorId", r.version,
@@ -84,20 +89,22 @@ export async function publishFlow(actor: Actor, id: string, revision: unknown) {
 }
 
 export async function recordEvent(tx: Tx, actor: Actor, runId: string, nodeId: string | null, status: NodeStatus, detail: string) {
-  await tx.$executeRaw`INSERT INTO workbench_flow_events (workspace_id, run_id, node_id, status, actor_id, detail)
-    VALUES (${actor.workspaceId},${runId},${nodeId},${status},${actor.actorId},${detail})`;
+  await tx.$executeRaw`INSERT INTO workbench_flow_events (workspace_id, run_id, node_id, status, actor_id, detail, created_at)
+    VALUES (${actor.workspaceId},${runId},${nodeId},${status},${actor.actorId},${detail},clock_timestamp())`;
 }
 
-async function enqueue(tx: Tx, trigger: FlowTrigger, rerunOf: string | null) {
+async function enqueue(tx: Tx, trigger: FlowTrigger, rerunOf: string | null, serviceBinding?: string) {
   const { workspaceId, actorId, flowId, version, input, idempotencyKey } = parse(triggerSchema, trigger);
   const [release] = await tx.$queryRaw<{ nodes: FlowNode[] }[]>`SELECT nodes FROM workbench_flow_versions
     WHERE workspace_id=${workspaceId} AND flow_id=${flowId} AND version=${version}`;
   if (!release) throw new FlowError('发布版本不存在', 404);
   const progress = release.nodes.map(node => ({ id: node.id, status: 'pending' }));
   const id = randomUUID();
+  const bindingColumn = serviceBinding ? Prisma.sql`, service_binding` : Prisma.empty;
+  const bindingValue = serviceBinding ? Prisma.sql`, ${serviceBinding}` : Prisma.empty;
   const inserted = await tx.$executeRaw`INSERT INTO workbench_flow_runs
-    (workspace_id,id,actor_id,flow_id,version,input,idempotency_key,rerun_of,status,progress)
-    VALUES (${workspaceId},${id},${actorId},${flowId},${version},${input},${idempotencyKey},${rerunOf},'pending',${JSON.stringify(progress)}::jsonb)
+    (workspace_id,id,actor_id,flow_id,version,input,idempotency_key,rerun_of,status,progress${bindingColumn})
+    VALUES (${workspaceId},${id},${actorId},${flowId},${version},${input},${idempotencyKey},${rerunOf},'pending',${JSON.stringify(progress)}::jsonb${bindingValue})
     ON CONFLICT (workspace_id,actor_id,idempotency_key) DO NOTHING`;
   if (inserted) {
     await recordEvent(tx, trigger, id, null, 'pending', rerunOf ? '按原始输入和版本重新运行' : '已加入运行队列');
@@ -110,13 +117,16 @@ async function enqueue(tx: Tx, trigger: FlowTrigger, rerunOf: string | null) {
   return existing;
 }
 
-export function enqueueFlow(trigger: FlowTrigger): Promise<{ id: string }> {
-  return prisma.$transaction(tx => enqueue(tx, trigger, null));
+export function enqueueFlow(trigger: FlowTrigger, transaction?: Tx, serviceBinding?: string): Promise<{ id: string }> {
+  if (transaction) return enqueue(transaction, trigger, null, serviceBinding);
+  return prisma.$transaction(tx => enqueue(tx, trigger, null, serviceBinding));
 }
 
 export async function lockedRun(tx: Tx, workspaceId: string, id: string): Promise<RunRow> {
   const [run] = await tx.$queryRaw<RunRow[]>`SELECT ${runColumns}, r.workspace_id AS "workspaceId",
-    v.nodes, r.input, r.progress, r.claim_id AS "claimId" FROM ${runsJoined}
+    v.nodes, r.input, r.progress, r.node_claims AS "nodeClaims",
+    CASE WHEN r.node_claims = '[]'::jsonb THEN r.claim_id END AS "legacyClaimId",
+    r.ready_at AS "readyAt", r.service_binding AS "serviceBinding", clock_timestamp() AS "databaseTime" FROM ${runsJoined}
     WHERE r.workspace_id=${workspaceId} AND r.id=${id} FOR UPDATE OF r`;
   if (!run) throw new FlowError('运行记录不存在', 404);
   return run;
@@ -156,11 +166,7 @@ export async function listPendingReviews(actor: Actor, after?: string | null, be
   // A run can still be executing another branch while a review is waiting.
   const rows = await prisma.$queryRaw<PendingReview[]>`SELECT r.id, v.name, r.version, r.actor_id AS "actorId",
     r.created_at AS "createdAt", n.id AS "nodeId", n.name AS "nodeName", (COALESCE(n.assignee,'') <> '') AS assigned
-    FROM ${runsJoined}
-    CROSS JOIN LATERAL jsonb_to_recordset(v.nodes) AS n(id text, name text, kind text, assignee text)
-    WHERE r.workspace_id=${actor.workspaceId} AND r.status IN ('waiting','running') AND n.kind='review'
-      AND COALESCE(n.assignee,'') IN ('',${actor.actorId})
-      AND r.progress @> jsonb_build_array(jsonb_build_object('id',n.id,'status','waiting'))
+    ${pendingReviewRows(actor.workspaceId,actor.actorId)}
       ${boundary}
     ORDER BY r.created_at ${direction}, r.id ${direction}, n.id ${direction} LIMIT ${reviewPageSize+1}`;
   const reviews = rows.slice(0,reviewPageSize);

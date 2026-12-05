@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer as http } from 'node:http';
 import { createServer } from 'node:net';
 import { closeSync, existsSync, openSync } from 'node:fs';
-import { writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import Postgres from 'embedded-postgres';
+import studioChecks from '../studio-browser-suite.js';
 
 const app = process.cwd(), root = path.dirname(app);
 assert.equal(path.basename(app), 'checkout');
@@ -45,7 +46,16 @@ await writeFile(path.join(root, 'visual-login.json'), JSON.stringify({
   url: origin + '/login?next=' + encodeURIComponent('/workbench/automation?workspace_id=' + workspace),
   email: users[0].email, password: users[0].password, workspace,
 }, null, 2), { mode: 0o600 });
-const env = { ...process.env, DATABASE_URL: databaseUrl, BETTER_AUTH_URL: origin, SHOPGATE_AUTH_MODE: 'local',
+const volume = path.join(root, 'store-files');
+await mkdir(volume, { mode: 0o700 });
+await writeFile(path.join(volume, '门店订单.csv'), '店铺,订单数\n上海,12\n杭州,25\n', { mode: 0o600 });
+const reportDirectory = path.join(root, 'registered-reports');
+await mkdir(reportDirectory, { mode: 0o700 });
+const byStore = JSON.stringify({version:1,id:'store-orders',workspaceId:workspace,groupBy:['店铺'],sum:['订单数'],sort:{column:'订单数',direction:'desc'},limit:20});
+await writeFile(path.join(reportDirectory,'store-orders.json'),byStore,{mode:0o600});
+const environment = { id:'shop-files',label:'门店文件目录',kind:'local',workspaceIds:[workspace],readDirectory:volume,
+  reportDirectory,reports:[{id:'store-orders',sha256:createHash('sha256').update(byStore).digest('hex')}] };
+const env = { ...process.env, SHOPGATE_WORKBENCH_RUNNERS: JSON.stringify([environment]), DATABASE_URL: databaseUrl, BETTER_AUTH_URL: origin, SHOPGATE_AUTH_MODE: 'local',
   SHOPGATE_AUTH_SECRET: token(), SHOPGATE_AUTH_TRUSTED_ORIGINS: origin, MODELPORT_API_KEY: 'fixture-' + token(),
   QA125_PROVIDER: 'http://127.0.0.1:' + providerPort, SHOPGATE_LLM_QUERY_REWRITE_ENABLED: '0' };
 const runtime = { ...env, NODE_OPTIONS: '--require=' + JSON.stringify(path.resolve(scripts, 'guard.js')) };
@@ -121,6 +131,14 @@ try {
   await cluster.initialise(); await cluster.start(); await cluster.createDatabase(database);
   const pg = cluster.getPgClient(database, '127.0.0.1'); await pg.connect();
   try { assert.match((await pg.query('SHOW server_version')).rows[0].server_version, /^18\./); } finally { await pg.end(); }
+  if (!serveOnly) {
+    const reportPath = path.join(root, 'studio-preview-vitest.json');
+    await command('studio-preview', process.execPath, [
+      'node_modules/vitest/vitest.mjs', 'run', '--no-file-parallelism', studioChecks.studioBrowserSuite,
+      '--reporter=default', '--reporter=json', '--outputFile=' + reportPath,
+    ], { ...process.env, SHOPGATE_STUDIO_TEST_BROWSER: '1', SHOPGATE_STUDIO_TEST_CHROMIUM: fixture.chromium });
+    studioChecks.verifyStudioBrowserSuite(JSON.parse(await readFile(reportPath, 'utf8')), app);
+  }
   await command('generate', process.execPath, ['node_modules/prisma/build/index.js', 'generate']);
   await command('migrations', process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy']);
   await command('permissions', process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/auth/ensure-access-control.ts']);

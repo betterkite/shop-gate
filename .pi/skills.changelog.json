@@ -6,6 +6,7 @@
     "description": "每个核心 skill 的版本变更必须记录在这里；修改 SKILL.md、references、scripts 或输出契约时必须同步升级 registry 版本并新增 release。"
   },
   "skills": {
+    "commerce-product-images": {"releases": [{"version": "1.0.0", "date": "2026-12-05", "summary": "商品图方案与改图验收。", "changes": ["按工具授权装载版本化的商品图说明。"]}]},
     "run-planner": {"releases": [{"version": "0.7.0", "date": "2026-09-13", "summary": "将运行计划、澄清和多轮继承统一为零售经营任务口径。", "changes": ["澄清商品、类目、渠道、活动、用户、数据集和窗口缺口。", "辅助脚本不再使用旧领域实体识别规则。"]}]},
     "query-rewrite": {"releases": [{"version": "0.7.0", "date": "2026-09-13", "summary": "将语义合同和失败关闭说明统一为零售经营实体、数据集与范围口径。", "changes": ["明确商品、类目、渠道和活动由独立实体解析服务确认。", "移除活动 Skill 中的旧领域描述和旧实体命名。"]}]},
     "commerce-data-registry": {"releases": [{"version": "1.1.1", "date": "2026-09-13", "summary": "统一零售数据集、登记信源和接口边界。", "changes": ["明确只读取已登记的零售数据源和接口。"]}]},

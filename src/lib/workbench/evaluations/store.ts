@@ -1,11 +1,13 @@
+import { reportCells } from './report';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
-import { WorkbenchProblem } from '@/lib/workbench/access';
+import type { SkillCandidate } from '@/lib/workbench/library/skill-loading/contracts';
+import { WorkbenchProblem, recheckWorkbenchActor } from '@/lib/workbench/access';
 import { definitionSchema, releaseLabel, type AgentScope } from '@/lib/workbench/agents/contracts';
 import { resolveAgentRelease } from '@/lib/workbench/agents/runtime';
 import {
-  budget, compareCells, pageSize, runSchema, suiteSchema, type Cell, type Report, type Run,
+  budget, compareCells, pageSize, runSchema, suiteSchema, type Report, type Run,
   type RunInput, type RunSummary, type Snapshot, type Suite, type SuiteDefinition, type SuiteSummary,
 } from './contracts';
 
@@ -48,6 +50,10 @@ export async function saveSuite(workspaceId: string, data: SuiteDefinition, exis
 export async function enqueueEvaluation(scope: AgentScope, suiteId: string, raw: RunInput) {
   const input = runSchema.parse(raw);
   const { workspaceId, actorId } = scope;
+  if (input.skillCandidateId) {
+    if (input.candidateVersion !== null) throw new WorkbenchProblem(422, '技能对照使用相同的助手版本。');
+    await recheckWorkbenchActor(workspaceId, actorId, 'edit');
+  }
   return prisma.$transaction(async tx => {
     // Serialize submissions across this actor's workspaces, including uncertain HTTP retries.
     const users = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM auth_users WHERE id = ${actorId} FOR UPDATE`;
@@ -56,7 +62,8 @@ export async function enqueueEvaluation(scope: AgentScope, suiteId: string, raw:
       WHERE workspace_id = ${workspaceId} AND actor_id = ${actorId} AND request_key = ${input.requestKey}`;
     if (prior) {
       if (prior.suiteId !== suiteId || prior.revision !== input.revision ||
-          (prior.snapshot.releases[1]?.version ?? null) !== input.candidateVersion) {
+          prior.snapshot.skillTrial?.id !== input.skillCandidateId ||
+          (!input.skillCandidateId && (prior.snapshot.releases[1]?.version ?? null) !== input.candidateVersion)) {
         throw new WorkbenchProblem(409, '此提交编号已用于其他评测配置。');
       }
       return prior;
@@ -80,13 +87,21 @@ export async function enqueueEvaluation(scope: AgentScope, suiteId: string, raw:
       const { name, maxTurns } = definitionSchema.parse(row.definition);
       return { agentId: definition.agentId, version, name, label: releaseLabel(name, version), maxTurns };
     });
+    let skillTrial: SkillCandidate | undefined;
+    if (input.skillCandidateId) {
+      const [candidate] = await tx.$queryRaw<SkillCandidate[]>`SELECT id,skill_id AS "skillId",sha256 AS digest FROM workbench_skill_candidates
+        WHERE workspace_id=${workspaceId} AND created_by=${actorId} AND id=${input.skillCandidateId}`;
+      if (!candidate) throw missing();
+      skillTrial = candidate;
+      releases.push({ ...releases[0], label: '候选 ' + candidate.skillId + ' · ' + candidate.digest.slice(0,12) });
+    }
     const [active] = await tx.$queryRaw<{ count: number }[]>`SELECT count(*)::int AS count FROM (
       SELECT c.run_id FROM workbench_evaluation_cells c JOIN workbench_evaluation_runs r ON r.id = c.run_id
       WHERE c.state IN ('queued','running') AND r.actor_id = ${actorId}
       GROUP BY c.run_id LIMIT ${budget.activeRuns}
     ) AS active_runs`;
     if (active.count >= budget.activeRuns) throw new WorkbenchProblem(429, '进行中的评测已达上限，请等待已有运行完成。');
-    const snapshot: Snapshot = { scorer: 'literal-v1', suite: definition, releases,
+    const snapshot: Snapshot = { scorer: 'literal-v1', suite: definition, releases, ...(skillTrial && { skillTrial }),
       maxModelTurns: definition.cases.length * releases.reduce((sum, release) => sum + release.maxTurns, 0) };
     const [run] = await tx.$queryRaw<Run[]>`INSERT INTO workbench_evaluation_runs
       (id, workspace_id, suite_id, revision, actor_id, request_key, snapshot)
@@ -99,24 +114,29 @@ export async function enqueueEvaluation(scope: AgentScope, suiteId: string, raw:
   });
 }
 
-export async function listRuns(workspaceId: string, suiteId: string, offset: number) {
+export async function listRuns(workspaceId: string, suiteId: string, offset: number, trialActor?: string) {
+  if (trialActor) await recheckWorkbenchActor(workspaceId, trialActor, 'edit');
   const rows = await prisma.$queryRaw<RunSummary[]>`SELECT r.id, r.revision, r.created_at AS "createdAt",
     concat_ws(' / ', r.snapshot->'releases'->0->>'label', r.snapshot->'releases'->1->>'label') AS labels,
     count(*)::int AS total, (count(*) FILTER (WHERE c.state IN ('scored','error')))::int AS finished,
     (count(*) FILTER (WHERE c.state = 'error'))::int AS errors
     FROM (SELECT * FROM workbench_evaluation_runs WHERE workspace_id = ${workspaceId} AND suite_id = ${suiteId}
-      ORDER BY created_at DESC, id LIMIT ${pageSize + 1} OFFSET ${offset}) r
+      AND (snapshot->'skillTrial' IS NULL OR actor_id=${trialActor ?? null}) ORDER BY created_at DESC, id LIMIT ${pageSize + 1} OFFSET ${offset}) r
     JOIN workbench_evaluation_cells c ON c.run_id = r.id GROUP BY r.id, r.revision, r.created_at, labels
     ORDER BY r.created_at DESC, r.id`;
   return paginate(rows, offset);
 }
 
-export async function getReport(workspaceId: string, suiteId: string, runId: string) {
+export async function getReport(workspaceId: string, suiteId: string, runId: string, actorId?: string) {
   const [run] = await prisma.$queryRaw<Run[]>`SELECT ${runFields} FROM workbench_evaluation_runs
-    WHERE workspace_id = ${workspaceId} AND suite_id = ${suiteId} AND id = ${runId}`;
+    WHERE workspace_id = ${workspaceId} AND suite_id = ${suiteId} AND id = ${runId}
+      AND (snapshot->'skillTrial' IS NULL OR actor_id=${actorId ?? null})`;
   if (!run) throw missing();
-  const cells = await prisma.$queryRaw<Cell[]>`SELECT ordinal, state, output, checks, score, failure
-    FROM workbench_evaluation_cells WHERE run_id = ${run.id} ORDER BY ordinal`;
+  if (run.snapshot.skillTrial) {
+    if (!actorId) throw missing();
+    await recheckWorkbenchActor(workspaceId, actorId, 'edit');
+  }
+  const cells = await reportCells(workspaceId, run.id, actorId);
   const report: Report = { ...run, cells };
   const differences = run.snapshot.releases.length === 2
     ? run.snapshot.suite.cases.map((_, i) => compareCells(cells[2 * i], cells[2 * i + 1])) : [];

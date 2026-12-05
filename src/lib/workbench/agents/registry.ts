@@ -1,3 +1,5 @@
+import { validateDocuments } from '@/lib/workbench/library/document-bindings/store';
+import { validateAttachments } from '@/lib/workbench/library/skill-loading/runtime';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
@@ -23,15 +25,21 @@ export async function getDraft(workspaceId: string, id: string) {
   return row;
 }
 export async function createAgent(scope: AgentScope, definition: AgentDefinition) {
+  definition = definitionSchema.parse(definition);
+  await validateDocuments(scope.workspaceId, definition.documentBindings);
+  await validateAttachments(scope.workspaceId, definition);
   const [row] = await prisma.$queryRaw<AgentDraft[]>`INSERT INTO workbench_agents
     (workspace_id, id, created_by, draft)
-    VALUES (${scope.workspaceId}, ${randomUUID()}, ${scope.actorId}, ${JSON.stringify(definitionSchema.parse(definition))}::jsonb)
+    VALUES (${scope.workspaceId}, ${randomUUID()}, ${scope.actorId}, ${JSON.stringify(definition)}::jsonb)
     RETURNING ${draftFields}`;
   return row;
 }
 export async function updateAgent(workspaceId: string, id: string, revision: number, definition: AgentDefinition) {
+  definition = definitionSchema.parse(definition);
+  await validateDocuments(workspaceId, definition.documentBindings);
+  await validateAttachments(workspaceId, definition);
   const [row] = await prisma.$queryRaw<AgentDraft[]>`UPDATE workbench_agents SET
-    draft = ${JSON.stringify(definitionSchema.parse(definition))}::jsonb, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+    draft = ${JSON.stringify(definition)}::jsonb, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
     WHERE workspace_id = ${workspaceId} AND id = ${id} AND revision = ${revision} RETURNING ${draftFields}`;
   if (!row) { await getDraft(workspaceId, id); throw stale(); }
   return row;
@@ -45,6 +53,15 @@ export async function publishAgent(scope: AgentScope, id: string, revision: numb
       WHERE workspace_id = ${scope.workspaceId} AND agent_id = ${id} AND draft_revision = ${revision}`;
     if (prior) return prior;
     if (draft.revision !== revision) throw stale();
+    const definition = definitionSchema.parse(draft.definition);
+    if (definition.readConnections?.length) {
+      const { agentReadBindings } = await import('../connections/store');
+      const active = await agentReadBindings(scope.workspaceId);
+      if (definition.readConnections.some(id=>!active.some(row=>row.id===id)))
+        throw new AgentStudioError(422,'请移除未授权或已停用的经营数据源，再发布此版本。');
+    }
+    await validateDocuments(scope.workspaceId, definition.documentBindings, tx);
+    await validateAttachments(scope.workspaceId, definition);
     const version = draft.latestVersion + 1;
     const [release] = await tx.$queryRaw<AgentRelease[]>`INSERT INTO workbench_agent_releases
       (workspace_id, agent_id, version, draft_revision, definition, published_by)

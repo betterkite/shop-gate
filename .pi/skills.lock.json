@@ -85,6 +85,13 @@
       "sourceSha256": "0f2f9e784fd7e5c34efad143b7741e345bba482e0a4927f9cfd927646b79c391",
       "packageSha256": "82d62de47cabe65ae3fb0b636960c51848c1ee6da541fc03adf674e53411b96f",
       "fileCount": 4
+    },
+    "commerce-product-images": {
+      "version": "1.0.0",
+      "packagePath": ".pi/skill-packages/commerce-product-images.tgz",
+      "sourceSha256": "ca5467c8f77c8ff68d690cd78869e8f702269fb668283fed17351d77870b87a6",
+      "packageSha256": "c5a877c1fd20f099bda016a52bfd93298970d3aca899c581e4b22d83a5ee7f80",
+      "fileCount": 4
     }
   }
 }

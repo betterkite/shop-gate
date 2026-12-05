@@ -4,6 +4,8 @@ import { prisma } from '@/lib/db/client';
 import { WorkbenchProblem } from '@/lib/workbench/access';
 import { resolveAgentRelease } from '@/lib/workbench/agents/registry';
 import { enqueueFlow } from '@/lib/workbench/flows/runtime';
+import { descriptors, resolveChatFiles } from './files';
+import { sameSelection, toRef, type ChatAttachment } from './file-contracts';
 import { conversationContext, historyPairs } from './context';
 import {
   chosenText,
@@ -18,8 +20,8 @@ import {
 } from './contracts';
 
 type Tx = Prisma.TransactionClient;
-const summary = Prisma.sql`id,title,agent_id AS "agentId",agent_name AS "agentName",version,turn_count AS "turnCount"`;
-const turnColumns = Prisma.sql`id,seq,question,answer,status,error,created_at AS "createdAt",finished_at AS "finishedAt"`;
+const summary = Prisma.sql`id,title,agent_id AS "agentId",agent_name AS "agentName",version,turn_count AS "turnCount",goal,acceptance,intent_revision AS "intentRevision",shared_id AS "sharedId"`;
+const turnColumns = Prisma.sql`id,seq,question,answer,status,error,attachments,created_at AS "createdAt",finished_at AS "finishedAt"`;
 export const pageSize = 20;
 const missing = () => new WorkbenchProblem(404, '找不到这段对话或消息。');
 const scopeOf = (s: Scope) => Prisma.sql`workspace_id=${s.workspaceId} AND actor_id=${s.actorId}`;
@@ -45,7 +47,9 @@ export function getChat(s: Scope, chatId: string, before?: number): Promise<Chat
       const rows = await tx.$queryRaw<Turn[]>`SELECT ${turnColumns} FROM workbench_chat_turns
       WHERE ${turnsOf(s, chatId)} ${before ? Prisma.sql`AND seq < ${before}` : Prisma.empty}
       ORDER BY seq DESC LIMIT ${pageSize + 1}`;
-      return { chat, turns: rows.slice(0, pageSize).reverse(), hasOlder: rows.length > pageSize };
+      const continuations = await tx.$queryRaw<{id: string; question: string; attachments: ChatAttachment[]}[]>`SELECT id,question,attachments FROM workbench_chat_continuations
+        WHERE ${turnsOf(s, chatId)} AND status='pending' ORDER BY queued_at,id LIMIT 20`;
+      return { chat, turns: rows.slice(0, pageSize).reverse(), hasOlder: rows.length > pageSize, continuations };
     },
     { isolationLevel: 'RepeatableRead' },
   );
@@ -55,7 +59,11 @@ export async function submitTurn(s: Scope, data: Ask) {
   const first = data.action === 'start';
   const chatId = first ? data.request_id : data.chat_id;
   const release = first ? await resolveAgentRelease(s.workspaceId, data.agent_id, data.version) : undefined;
-  return prisma.$transaction(async (tx) => {
+  return prisma.$transaction(tx => acceptTurn(tx, s, data, chatId, release));
+}
+
+async function acceptTurn(tx: Tx, s: Scope, data: Ask, chatId: string, release?: Awaited<ReturnType<typeof resolveAgentRelease>>) {
+    const first = data.action === 'start';
     if (release) {
       const title = [...data.question.trim().replace(/\s+/g, ' ')].slice(0, 64).join('');
       await tx.$executeRaw`INSERT INTO workbench_chats(workspace_id,actor_id,id,agent_id,version,agent_name,title)
@@ -65,13 +73,14 @@ export async function submitTurn(s: Scope, data: Ask) {
     const chat = await findChat(tx, s, chatId, true);
     const seq = first ? 1 : data.after_turn + 1;
     const [retry] = await tx.$queryRaw<
-      Pick<Turn, 'id' | 'seq' | 'question'>[]
-    >`SELECT id,seq,question FROM workbench_chat_turns
+      Pick<Turn, 'id' | 'seq' | 'question' | 'attachments'>[]
+    >`SELECT id,seq,question,attachments FROM workbench_chat_turns
       WHERE ${turnsOf(s, chatId)} AND request_id=${data.request_id}`;
     if (retry) {
       if (
         retry.seq !== seq ||
         retry.question !== data.question ||
+        !sameSelection(retry.attachments ?? [], data.attachments) ||
         (first && (chat.agentId !== data.agent_id || chat.version !== data.version))
       ) {
         throw new WorkbenchProblem(409, '此请求编号已用于另一条提问。');
@@ -87,12 +96,12 @@ export async function submitTurn(s: Scope, data: Ask) {
       { question: string; answer: string }[]
     >`SELECT question,answer FROM workbench_chat_turns
       WHERE ${turnsOf(s, chatId)} AND status='completed' ORDER BY seq DESC LIMIT ${historyPairs}`;
+    const materials = await resolveChatFiles(tx, s, data.attachments);
     const turnId = randomUUID();
-    await tx.$executeRaw`INSERT INTO workbench_chat_turns(id,workspace_id,actor_id,chat_id,seq,request_id,question,context)
-      VALUES (${turnId},${s.workspaceId},${s.actorId},${chatId},${seq},${data.request_id},${data.question},${conversationContext(history)})`;
+    await tx.$executeRaw`INSERT INTO workbench_chat_turns(id,workspace_id,actor_id,chat_id,seq,request_id,question,context,attachments)
+      VALUES (${turnId},${s.workspaceId},${s.actorId},${chatId},${seq},${data.request_id},${data.question},${conversationContext(history, chat, materials)},${JSON.stringify(descriptors(materials))}::jsonb)`;
     await tx.$executeRaw`UPDATE workbench_chats SET turn_count=${seq},updated_at=clock_timestamp() WHERE ${scopeOf(s)} AND id=${chatId}`;
     return { chatId, turnId };
-  });
 }
 
 async function findTurn(tx: Tx, s: Scope, chatId: string, turnId: string, lock = false) {
@@ -167,5 +176,36 @@ export async function transcript(s: Scope, chatId: string) {
         controller.close();
       }
     },
+  });
+}
+
+export async function tickContinuations() {
+  const { recheckWorkbenchActor } = await import('../access');
+  return prisma.$transaction(async tx => {
+    const [entry] = await tx.$queryRaw<{id: string; workspaceId: string; actorId: string; chatId: string; question: string; attachments: ChatAttachment[]}[]>`
+      SELECT q.id,q.workspace_id AS "workspaceId",q.actor_id AS "actorId",q.chat_id AS "chatId",q.question,q.attachments
+      FROM workbench_chat_continuations q JOIN workbench_chats c
+        ON (c.workspace_id,c.actor_id,c.id)=(q.workspace_id,q.actor_id,q.chat_id)
+      WHERE q.status='pending' AND NOT EXISTS (
+        SELECT 1 FROM workbench_chat_turns t WHERE (t.workspace_id,t.actor_id,t.chat_id)=(q.workspace_id,q.actor_id,q.chat_id)
+          AND t.status IN ('queued','running')) AND NOT EXISTS (
+        SELECT 1 FROM workbench_chat_continuations p WHERE (p.workspace_id,p.actor_id,p.chat_id)=(q.workspace_id,q.actor_id,q.chat_id)
+          AND p.status='pending' AND (p.queued_at,p.id)<(q.queued_at,q.id))
+      ORDER BY q.queued_at,q.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`;
+    if (!entry) return false;
+    const [live] = await tx.$queryRaw<{status:string}[]>`SELECT status FROM workbench_chat_continuations WHERE id=${entry.id} FOR UPDATE`;
+    if (live?.status !== 'pending') return false;
+    try {
+      await recheckWorkbenchActor(entry.workspaceId,entry.actorId,'run');
+    } catch (error) {
+      if (!(error instanceof WorkbenchProblem) || ![401,403,404].includes(error.status)) throw error;
+      await tx.$executeRaw`UPDATE workbench_chat_continuations SET status='withdrawn' WHERE id=${entry.id}`;
+      return true;
+    }
+    const chat = await findChat(tx, entry, entry.chatId, true);
+    await acceptTurn(tx, entry, {action:'ask',chat_id:entry.chatId,after_turn:chat.turnCount,
+      request_id:entry.id,question:entry.question,attachments:entry.attachments.map(toRef)},entry.chatId);
+    await tx.$executeRaw`UPDATE workbench_chat_continuations SET status='submitted' WHERE id=${entry.id}`;
+    return true;
   });
 }

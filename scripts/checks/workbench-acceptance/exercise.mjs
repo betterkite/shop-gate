@@ -1,3 +1,5 @@
+import { exerciseAppStudio } from './studio-parity-exercise.mjs';
+import { exerciseMarketplace } from './parity-exercise.mjs';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -89,7 +91,7 @@ try {
       await row.getByRole('button', { name: '查看绑定' }).waitFor();
       return reply.data.id;
     };
-    return { inbox: await bind('工作区收件箱'), search: await bind('收件箱检索') };
+    return { inbox: await bind('工作区收件箱'), search: await bind('收件箱检索'), environment: await bind('门店文件目录') };
   });
   const agent = await stage('publishAgent', async () => {
     await page.goto(url('agents'));
@@ -223,7 +225,7 @@ try {
     await page.getByText(receipt.id, { exact: true }).waitFor();
     await page.screenshot({ path: path.join(root, 'plan-receipt.png'), fullPage: true });
     await page.goto(url('connections')); await page.reload();
-    await page.getByRole('button', { name: '内部收件箱' }).click();
+    await page.getByRole('link', { name: '内部收件箱', exact: true }).click();
     await page.getByText(a.output, { exact: true }).waitFor();
     await page.screenshot({ path: path.join(root, 'inbox.png'), fullPage: true });
     assert.equal(await countInbox(), 1);
@@ -268,9 +270,30 @@ try {
     if (!resume) assert.equal(calls.modelCalls, 2);
     assert.equal(await countInbox(), 1);
     const lanes = await query('SELECT lane FROM workbench_worker_health ORDER BY lane');
-    assert.deepEqual(lanes.map(x => x.lane), ['automation', 'chat', 'evaluations', 'flows']);
+    assert.deepEqual(lanes.map(x => x.lane), ['automation', 'chat', 'evaluations', 'flows', 'hooks', 'images', 'inbound', 'knowledge', 'retention']);
     return { chat: chatId, turn: turn.id, agentTokens: 30, fixtureCallsBefore, modelCalls: calls.modelCalls, lanes: lanes.map(x => x.lane) };
   }).catch(error => { chatError = error; });
+  await stage('mountedFiles', async () => {
+    await page.goto(url('environments'));
+    await page.getByRole('button',{name:'查看文件',exact:true}).click();
+    const row=page.getByRole('listitem').filter({hasText:'门店订单.csv'});
+    await row.getByRole('button',{name:'查看内容'}).click();
+    await page.locator('pre').filter({hasText:'上海,12'}).waitFor();
+    const response=await mutation(page,()=>row.getByRole('button',{name:'核对列统计'}).click(),p=>p==='/api/workbench/environments');
+    assert.equal(response.result.rows,2);
+    assert.deepEqual(response.result.columns[1],{name:'订单数',filled:2,empty:0,numbers:2,min:12,max:25});
+    await page.getByRole('cell',{name:'25',exact:true}).waitFor();
+    assert.match(response.receipt,/^[a-f0-9-]{36}$/);
+    const snapshot=await mutation(page,()=>page.getByRole('button',{name:'核对文件版本',exact:true}).click(),p=>p==='/api/workbench/environments');
+    const report=await mutation(page,()=>page.getByRole('button',{name:'生成汇总报表',exact:true}).click(),p=>p==='/api/workbench/environments');
+    assert.equal(report.result.sourceSha256,snapshot.result.sourceSha256);
+    assert.deepEqual(report.result.rows,[['杭州',25],['上海',12]]);
+    await page.getByRole('row').filter({has:page.getByRole('cell',{name:'杭州',exact:true})}).waitFor();
+    return {files:1,rows:2,minimum:12,maximum:25,reportRows:report.result.rows.length};
+
+  });
+  await stage('marketplaceReport', () => exerciseMarketplace(page, f.origin, ws, root));
+  await stage('appStudio', () => exerciseAppStudio(page, f.origin, ws, root));
   let navigationError;
   try { await stage('responsiveNavigation', () => checkNavigation(page, f.origin, ws, root)); }
   catch (error) { navigationError = error; }

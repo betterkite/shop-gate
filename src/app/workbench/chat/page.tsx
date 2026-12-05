@@ -60,7 +60,7 @@ export default async function ChatDesk({ searchParams }: { searchParams: Promise
         <header>
           <h1 className="text-2xl font-semibold tracking-tight">智能体对话</h1>
           <p className={'mt-1 ' + muted}>
-            {workspaceId.startsWith('account:') ? '个人工作空间' : '共享工作空间'} · 对话记录仅自己可见
+            {workspaceId.startsWith('account:') ? '个人工作空间' : '共享工作空间'} · {page?.chat.sharedId ? '本段对话已开启空间只读共享' : '对话记录默认仅自己可见'}
           </p>
         </header>
         <div className="grid items-start gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">

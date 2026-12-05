@@ -12,6 +12,7 @@ export async function agentRoute(request: Request, mode: WorkbenchMode, action: 
     const workspaceId = identifier.parse(query.get('workspace_id'));
     const scope = await requireWorkbenchAccess(request.headers, workspaceId, mode);
     const data = await action(scope, query);
+    if (data instanceof Response) return data;
     return Response.json({ workspace_id: scope.workspaceId, ...data }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof AgentStudioError) {

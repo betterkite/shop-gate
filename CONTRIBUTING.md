@@ -8,6 +8,8 @@
 2. 运行 `npm run ensure:env`，只在本机 `.env.local` 中填写凭据；不要提交任何密钥、Cookie、生成数据或本地数据库文件。
 3. 按 README 启动数据库和 commerce-data，再运行目标测试。
 
+桌面开发安装会自动应用 node-gyp 的 tar 8 兼容补丁。如果安装时使用了 `--ignore-scripts`，请在桌面构建前运行 `node scripts/build/patch-desktop-tools.js`。升级 node-gyp 后用 `npm run test:unit -- scripts/build/desktop-archives.test.ts` 验证文件解包和下载校验。
+
 ## 提交改动
 
 - 一个 Issue 对应一个聚焦的分支和 Pull Request；不要直接提交 `main`。

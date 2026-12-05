@@ -118,7 +118,7 @@
     "benchmark:commerce:e2e": "node scripts/evals/run-commerce-benchmarks.js --mode e2e",
     "benchmark:commerce:hidden": "node scripts/evals/run-commerce-benchmarks.js --mode e2e --dataset-visibility hidden",
     "benchmark:commerce:shadow": "node scripts/evals/run-commerce-benchmarks.js --mode e2e --dataset-visibility production_replay",
-    "postinstall": "npm run ensure:env"
+    "postinstall": "node scripts/build/patch-desktop-tools.js && npm run ensure:env"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "0.82.1",
@@ -163,6 +163,7 @@
     "embedded-postgres": "18.4.0-beta.17",
     "eslint": "^9.39.4",
     "eslint-config-next": "^16.4.6",
+    "patch-package": "8.0.1",
     "playwright": "^1.65.1",
     "prettier": "^3.8.3",
     "prisma": "^6.19.3",
@@ -180,7 +181,11 @@
     "@electron/get": {
       "undici": "^7.30.2"
     },
+    "app-builder-lib": {
+      "tar": "$tar"
+    },
     "node-gyp": {
+      "tar": "$tar",
       "undici": "^6.29.1"
     },
     "tailwindcss": {

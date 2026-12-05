@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import { createProjectResponse } from '@/lib/services/create-project-request';
 import { requireAction } from '@/lib/auth/action';
 import { prisma } from '@/lib/db/client';
 import { requireWorkbenchAccess, WorkbenchProblem } from '../access';
@@ -35,9 +35,8 @@ export async function executionProject(h: Headers, scope: Scope, app: Draft, req
   headers.delete('content-length');
   headers.set('idempotency-key', projectId + ':' + requestId);
   // Invoke the normal handler in process so ownership, provisioning, quota and audit use one path.
-  const { POST } = await import('@/app/api/projects/route');
-  const response = await POST(
-    new NextRequest('http://localhost/api/projects', {
+  const response = await createProjectResponse(
+    new Request('http://localhost/api/projects', {
       method: 'POST',
       headers,
       body: JSON.stringify({ projectId, name: app.title }),

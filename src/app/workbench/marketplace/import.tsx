@@ -1,5 +1,5 @@
 'use client';
-import { useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 const field = 'rounded-md border bg-background px-3 py-2 text-sm';
 const sample = {
@@ -11,17 +11,27 @@ const sample = {
 };
 export function ImportReport({
   workspace,
+  teamName,
   connections,
 }: {
   workspace: string;
+  teamName: string | null;
   connections: { id: string; name: string }[];
 }) {
   const router = useRouter(),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState('');
+  const destination = teamName === null ? '你的个人空间' : '团队空间「' + teamName + '」';
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (pending.current) return;
     const form = new FormData(e.currentTarget);
+    const controller = new AbortController();
+    pending.current = controller;
+    setMessage('');
     setBusy(true);
     try {
       const revision = Number(form.get('revision'));
@@ -44,13 +54,15 @@ export function ImportReport({
         '/api/workbench/marketplace?' + new URLSearchParams({ workspace_id: workspace }),
         {
           method: 'POST',
+          signal: controller.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         },
       );
       const result = await r.json();
+      if (controller.signal.aborted) return;
       if (!r.ok) throw Error(result.message || '日报读取失败。');
-      setMessage('已保存第 ' + result.revision + ' 版，共 ' + result.products + ' 个商品。');
+      setMessage(`已保存到${destination}。${result.store} · ${result.site} · ${result.day}，第 ${result.revision} 版，共 ${result.products} 个商品。`);
       router.replace(
         '/workbench/marketplace?' +
           new URLSearchParams({
@@ -63,6 +75,7 @@ export function ImportReport({
       );
       router.refresh();
     } catch (err) {
+      if (controller.signal.aborted) return;
       setMessage(
         err instanceof SyntaxError
           ? '文件内容不是有效的 JSON。'
@@ -71,6 +84,7 @@ export function ImportReport({
             : '日报读取失败。',
       );
     } finally {
+      pending.current = null;
       setBusy(false);
     }
   }
@@ -86,13 +100,19 @@ export function ImportReport({
       <p className="my-3 text-sm text-muted-foreground">
         每份日报对应一个店铺、站点和业务日。没有订单的商品也应保留。当天确无业务时，商品列表可以留空。
       </p>
-      <form onSubmit={submit} className="flex flex-wrap items-end gap-3 text-sm">
+      <div id="daily-report-visibility" className="my-3 space-y-1 rounded-lg bg-muted p-3 text-sm">
+        <p className="break-words font-medium">完整日报将保存到{destination}。</p>
+        <p>{teamName === null ? '只有你可以在个人空间的看板查看日报。' : '能查看这个团队看板的人都可以查看这份日报。'}
+          助手开启日报查询后，只能查到提问人有权查看的日报。</p>
+        <p>停用连接会停止取新数据。之前保存的日报仍可在这个空间查看。</p>
+      </div>
+      <form aria-label="从本地文件导入日报" aria-describedby="daily-report-visibility" onSubmit={submit} className="flex flex-wrap items-end gap-3 text-sm">
         <label className="grid gap-1">
           本地 JSON 日报
           <input className={field} type="file" name="file" accept=".json,application/json" required />
         </label>
         {version}
-        <button className={field} disabled={busy}>
+        <button className={field} disabled={busy} aria-describedby="daily-report-visibility">
           导入日报
         </button>
         <a
@@ -104,7 +124,7 @@ export function ImportReport({
         </a>
       </form>
       {connections.length > 0 && (
-        <form onSubmit={submit} className="mt-4 flex flex-wrap items-end gap-3 text-sm">
+        <form aria-label="从授权连接读取日报" aria-describedby="daily-report-visibility" onSubmit={submit} className="mt-4 flex flex-wrap items-end gap-3 text-sm">
           <label className="grid gap-1">
             只读数据源
             <select className={field} name="connection">
@@ -122,7 +142,7 @@ export function ImportReport({
             </label>
           ))}
           {version}
-          <button className={field} disabled={busy}>
+          <button className={field} disabled={busy} aria-describedby="daily-report-visibility">
             读取并保存
           </button>
         </form>

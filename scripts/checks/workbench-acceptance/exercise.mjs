@@ -307,7 +307,11 @@ try {
     return {files:1,rows:2,minimum:12,maximum:25,reportRows:report.result.rows.length};
 
   });
-  await stage('marketplaceReport', () => exerciseMarketplace(page, f.origin, ws, root));
+  await stage('marketplaceReport', async () => {
+    const reader = await login(viewer);
+    try { return await exerciseMarketplace(page, f.origin, ws, root, 'account:' + owner.id, reader); }
+    finally { await reader.context().close(); }
+  });
   await stage('appStudio', () => exerciseAppStudio(page, f.origin, ws, root));
   let navigationError;
   await stage('workspaceSettingsAndNodeHistory', async () => {

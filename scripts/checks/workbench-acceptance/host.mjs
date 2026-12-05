@@ -55,7 +55,11 @@ const byStore = JSON.stringify({version:1,id:'store-orders',workspaceId:workspac
 await writeFile(path.join(reportDirectory,'store-orders.json'),byStore,{mode:0o600});
 const environment = { id:'shop-files',label:'门店文件目录',kind:'local',workspaceIds:[workspace],readDirectory:volume,
   reportDirectory,reports:[{id:'store-orders',sha256:createHash('sha256').update(byStore).digest('hex')}] };
-const env = { ...process.env, SHOPGATE_WORKBENCH_RUNNERS: JSON.stringify([environment]), DATABASE_URL: databaseUrl, BETTER_AUTH_URL: origin, SHOPGATE_AUTH_MODE: 'local',
+// A read-only daily-report source in the same isolated loopback fixture as the model.
+const dailySource = { id: 'fixture-daily', label: '验收日报连接', workspaceIds: [workspace],
+  adapter: 'data', method: 'temu_daily_report', endpointRef: 'SHOPGATE_WB_DEST_FIXTURE_DAILY' };
+const env = { ...process.env, SHOPGATE_WORKBENCH_CONNECTIONS: JSON.stringify([dailySource]),
+  SHOPGATE_WB_DEST_FIXTURE_DAILY: 'http://127.0.0.1:' + providerPort + '/temu-daily', SHOPGATE_WORKBENCH_RUNNERS: JSON.stringify([environment]), DATABASE_URL: databaseUrl, BETTER_AUTH_URL: origin, SHOPGATE_AUTH_MODE: 'local',
   SHOPGATE_AUTH_SECRET: token(), SHOPGATE_AUTH_TRUSTED_ORIGINS: origin, MODELPORT_API_KEY: 'fixture-' + token(),
   QA125_PROVIDER: 'http://127.0.0.1:' + providerPort, SHOPGATE_LLM_QUERY_REWRITE_ENABLED: '0' };
 const runtime = { ...env, NODE_OPTIONS: '--require=' + JSON.stringify(path.resolve(scripts, 'guard.js')) };
@@ -79,6 +83,15 @@ const cluster = new Postgres({ databaseDir: path.join(root, 'postgres'), passwor
   postgresFlags: ['-h', '127.0.0.1', '-k', path.join(root, 'scratch')], onLog: () => {} });
 let modelCalls = 0;
 const provider = http(async (req, res) => {
+  const url = new URL(req.url, env.QA125_PROVIDER);
+  if (req.method === 'GET' && url.pathname === '/temu-daily') {
+    const dimensions = { store: '连接样本店', site: '美国站', day: '2026-11-29' };
+    if (url.searchParams.get('q') !== JSON.stringify(dimensions)) { res.writeHead(422).end(); return; }
+    const report = { ...dimensions, source: '店铺原始日报',
+      products: [{ spu: 'QA-133', name: '来源核对商品', impressions: 80, clicks: 9, orders: 3, units: 4 }] };
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: JSON.stringify(report) }));
+    return;
+  }
   if (req.method !== 'POST' || req.url !== '/v1/chat/completions' || req.headers.authorization !== 'Bearer ' + env.MODELPORT_API_KEY) {
     res.writeHead(403).end(); return;
   }

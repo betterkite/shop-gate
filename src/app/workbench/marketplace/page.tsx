@@ -1,6 +1,7 @@
 import { headers } from 'next/headers';
 import Link from 'next/link';
 import { requireWorkbenchAccess, recheckWorkbenchActor, WorkbenchProblem } from '@/lib/workbench/access';
+import { prisma } from '@/lib/db/client';
 import { dailyReportConnections } from '@/lib/workbench/connections/store';
 import { windowInput } from '@/lib/workbench/marketplace/contracts';
 import { availableStores, marketplaceReport } from '@/lib/workbench/marketplace/store';
@@ -34,7 +35,12 @@ export default async function Marketplace({ searchParams }: { searchParams: Prom
       if (!(error instanceof WorkbenchProblem) || error.status !== 403) throw error;
       canEdit = false;
     }
-    const sources = canEdit ? await dailyReportConnections(ws) : [];
+    const personal = ws === 'account:' + auth.actorId;
+    const [sources, project] = await Promise.all([
+      canEdit ? dailyReportConnections(ws) : [],
+      canEdit && !personal ? prisma.project.findUnique({ where: { id: ws }, select: { name: true } }) : null,
+    ]);
+    if (canEdit && !personal && !project) throw new WorkbenchProblem(404, '找不到这个工作空间。');
     const selected = params.scope
       ? stores.find((s) => JSON.stringify([s.store, s.site]) === params.scope)
       : params.store || params.site
@@ -61,10 +67,10 @@ export default async function Marketplace({ searchParams }: { searchParams: Prom
         page: String(page),
       });
     return (
-      <main className="mx-auto max-w-6xl space-y-5">
+      <main key={ws} className="mx-auto max-w-6xl space-y-5">
         <h1 className="text-3xl font-semibold">跨境电商运营看板</h1>
         <p className="text-muted-foreground">按店铺和站点查看 Temu 完整日报，核对流量、订单和商品表现。</p>
-        {canEdit && <ImportReport workspace={ws} connections={sources} />}
+        {canEdit && <ImportReport workspace={ws} teamName={project?.name ?? null} connections={sources} />}
         {stores.length > 0 && (
           <form className="flex flex-wrap items-end gap-4 text-sm">
             <input type="hidden" name="workspace_id" value={ws} />

@@ -1,5 +1,14 @@
 import type { RetailCapabilityId } from './capabilities';
 
+// Each capability combines the business measure with the grain the page actually renders.
+export const RETAIL_DISPLAY_NEEDS = [
+  'category_sales', 'category_conversion', 'category_concentration', 'product_sales_contribution',
+  'inventory_cover_by_product', 'traffic_conversion_of_inventory_products', 'inventory_health', 'price_bands', 'channel_sales',
+  'daily_traffic', 'funnel_stages', 'daily_summary', 'category_movers', 'lifecycle', 'retention',
+  'channel_profit', 'price_elasticity', 'replenishment', 'other',
+] as const;
+export type RetailDisplayNeed = typeof RETAIL_DISPLAY_NEEDS[number];
+
 export interface RetailVisualizationTemplate {
   templateId: string;
   variantId: string;
@@ -15,6 +24,7 @@ export interface RetailVisualizationTemplate {
   panels: readonly string[];
   firstViewport: readonly string[];
   variantGuidance: readonly string[];
+  covers: readonly RetailDisplayNeed[];
   dataRequirements: readonly string[];
   dataSignals: readonly string[];
   painPoints: readonly string[];
@@ -28,6 +38,7 @@ export interface RetailVisualizationTemplate {
 export const RETAIL_VISUALIZATION_TEMPLATES: readonly RetailVisualizationTemplate[] = [
   {
     templateId: 'funnel-analysis',
+    covers: ['daily_traffic', 'funnel_stages', 'category_conversion'],
     variantId: 'base',
     capabilityId: 'traffic_funnel',
     name: '流量与购买转化看板',
@@ -56,6 +67,7 @@ export const RETAIL_VISUALIZATION_TEMPLATES: readonly RetailVisualizationTemplat
   },
   {
     templateId: 'catalog-structure',
+    covers: ['category_sales', 'category_conversion', 'category_concentration'],
     variantId: 'base',
     capabilityId: 'catalog_structure',
     name: '类目与商品结构看板',
@@ -85,6 +97,7 @@ export const RETAIL_VISUALIZATION_TEMPLATES: readonly RetailVisualizationTemplat
   },
   {
     templateId: 'price-inventory',
+    covers: ['inventory_health', 'price_bands', 'inventory_cover_by_product', 'traffic_conversion_of_inventory_products', 'channel_sales', 'category_sales', 'category_conversion', 'daily_traffic'],
     variantId: 'base',
     capabilityId: 'price_inventory',
     name: '价格与库存看板（合成口径）',
@@ -117,6 +130,7 @@ export const RETAIL_VISUALIZATION_TEMPLATES: readonly RetailVisualizationTemplat
   },
   {
     templateId: 'analytics-bi',
+    covers: ['inventory_health', 'lifecycle', 'retention', 'channel_profit', 'price_elasticity', 'replenishment'],
     variantId: 'p28-expanded',
     capabilityId: 'price_inventory',
     name: '电商经营分析 BI 看板',
@@ -137,6 +151,7 @@ export const RETAIL_VISUALIZATION_TEMPLATES: readonly RetailVisualizationTemplat
   },
   {
     templateId: 'daily-brief',
+    covers: ['daily_summary', 'category_movers'],
     variantId: 'base',
     capabilityId: 'daily_brief',
     name: '经营日报看板',

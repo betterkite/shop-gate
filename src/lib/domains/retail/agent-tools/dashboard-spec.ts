@@ -206,14 +206,14 @@ function categoryMovementsReady(finalData: JsonRecord): boolean {
 }
 
 function inventoryRiskReady(finalData: JsonRecord): boolean {
-  const items = recordArray(nestedRecord(datasetRecord(finalData, 'inventoryRisk') ?? {}, 'items'));
+  const items = recordArray(datasetRecord(finalData, 'inventoryRisk')?.items);
   return items.length >= 1 && items.every((item) => (
     finiteNumber(item.price) !== null &&
     finiteNumber(item.stock) !== null &&
-    finiteNumber(item.sell_through_ratio) !== null &&
-    finiteNumber(item.sold) !== null &&
-    finiteNumber(item.views) !== null &&
-    finiteNumber(item.buy_conversion) !== null
+    (finiteNumber(item.sold) !== null || item.sold === null) &&
+    (finiteNumber(item.views) !== null || item.views === null) &&
+    (item.sold === null || item.sold === 0 ? item.sell_through_ratio === null : finiteNumber(item.sell_through_ratio) !== null) &&
+    (item.sold === null || item.views === null || item.views === 0 ? item.buy_conversion === null : finiteNumber(item.buy_conversion) !== null)
   ));
 }
 
@@ -222,8 +222,9 @@ function biOverviewReady(finalData: JsonRecord): boolean {
   if (!overview) return false;
   const kpis = recordArray(overview.kpis);
   const daily = recordArray(overview.daily);
-  const actions = recordArray(overview.actions);
-  return kpis.length >= 6 && daily.length >= 2 && actions.length >= 2;
+  const actions = overview.actions;
+  return kpis.length >= 6 && daily.length >= 2 && Array.isArray(actions) &&
+    actions.length >= 2 && actions.every(action => typeof action === 'string' && action.trim().length > 0);
 }
 
 function analyticsBiReady(finalData: JsonRecord): boolean {
@@ -274,8 +275,8 @@ const SUPPORTED_RETAIL_RENDERERS: ReadonlyArray<{
     requiredComponents: ['行为阶段总览', '分日转化趋势', '分类目对比表', '数据质量说明'],
     dataPrerequisites: [
       { id: 'planned_entities', description: 'plannedEntities 声明完整', satisfiedBy: hasPlannedEntities },
-      { id: 'funnel_stages', description: 'funnel 四阶段事件计数与独立用户触达率', satisfiedBy: funnelStagesReady },
-      { id: 'funnel_daily', description: '分日趋势至少两日', satisfiedBy: funnelDailyReady },
+      { id: 'funnel_stages', description: '浏览、收藏、加购和购买人数及次数', satisfiedBy: funnelStagesReady },
+      { id: 'funnel_daily', description: '至少两天的分日流量记录', satisfiedBy: funnelDailyReady },
     ],
   },
   {
@@ -285,7 +286,7 @@ const SUPPORTED_RETAIL_RENDERERS: ReadonlyArray<{
     requiredComponents: ['类目GMV排名', '集中度口径', '类目指标矩阵', '高流量低转化诊断', '数据质量说明'],
     dataPrerequisites: [
       { id: 'planned_entities', description: 'plannedEntities 声明完整', satisfiedBy: hasPlannedEntities },
-      { id: 'categories_rows', description: '类目行含 gmv/pv/buy', satisfiedBy: categoriesReady },
+      { id: 'categories_rows', description: '类目的成交额、浏览量和购买次数', satisfiedBy: categoriesReady },
     ],
   },
   {
@@ -295,8 +296,8 @@ const SUPPORTED_RETAIL_RENDERERS: ReadonlyArray<{
     requiredComponents: ['经营 KPI 总览', '分日经营趋势', '价格带分布', '渠道与类目拆解', '库销比排行', '异常诊断', '行动建议', '合成口径标注'],
     dataPrerequisites: [
       { id: 'planned_entities', description: 'plannedEntities 声明完整', satisfiedBy: hasPlannedEntities },
-      { id: 'inventory_items', description: '库存行含 price/stock/库销比', satisfiedBy: inventoryRiskReady },
-      { id: 'bi_overview', description: 'BI 总览至少包含 KPI、日趋势和行动建议', satisfiedBy: biOverviewReady },
+      { id: 'inventory_items', description: '商品价格、库存及销量记录', satisfiedBy: inventoryRiskReady },
+      { id: 'bi_overview', description: '经营指标、分日走势和异常商品明细', satisfiedBy: biOverviewReady },
     ],
   },
   {
@@ -306,7 +307,7 @@ const SUPPORTED_RETAIL_RENDERERS: ReadonlyArray<{
     requiredComponents: ['经营 KPI 总览', '分日经营趋势', '商品经营阶段', '渠道与利润拆解', '库存异常', '行动建议', '合成口径与数据缺口说明'],
     dataPrerequisites: [
       { id: 'planned_entities', description: 'plannedEntities 声明完整', satisfiedBy: hasPlannedEntities },
-      { id: 'analytics_bi', description: 'P28 扩展分析数据集包含总览、生命周期、利润和库存结果', satisfiedBy: analyticsBiReady },
+      { id: 'analytics_bi', description: '经营总览、商品阶段、留存、利润、库存及补货明细', satisfiedBy: analyticsBiReady },
     ],
   },
   {
@@ -316,8 +317,8 @@ const SUPPORTED_RETAIL_RENDERERS: ReadonlyArray<{
       requiredComponents: ['当日总量摘要', '环比表', '类目异动榜', '数据质量说明'],
     dataPrerequisites: [
       { id: 'planned_entities', description: 'plannedEntities 声明完整', satisfiedBy: hasPlannedEntities },
-      { id: 'daily_summary', description: 'summary 快照与环比可用', satisfiedBy: dailySummaryReady },
-      { id: 'category_movements', description: '类目末日环比字段可用', satisfiedBy: categoryMovementsReady },
+      { id: 'daily_summary', description: '所选日期的经营汇总', satisfiedBy: dailySummaryReady },
+      { id: 'category_movements', description: '类目成交额和转化率与前一天的变化', satisfiedBy: categoryMovementsReady },
     ],
   },
 ];
@@ -339,6 +340,15 @@ function rendererTemplates(renderer: DashboardRenderer): { page: string; css: st
     default:
       return { page: retailBaseDashboardPageTemplate(), css };
   }
+}
+
+/** Check business data coverage before handing the request to a renderer. */
+export function missingRetailDashboardData(templateId: string, data: JsonRecord): string[] {
+  const renderer = SUPPORTED_RETAIL_RENDERERS.find(entry => entry.templateId === templateId);
+  if (!renderer) return ['与当前问题匹配的看板模板'];
+  return renderer.dataPrerequisites
+    .filter(item => item.id !== 'planned_entities' && !item.satisfiedBy(data))
+    .map(item => item.description);
 }
 
 function resolveRetailDashboardCapability(params: {

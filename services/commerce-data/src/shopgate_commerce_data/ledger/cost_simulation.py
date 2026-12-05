@@ -53,6 +53,7 @@ def simulate_cost(connection, scope, query: Query, sku_id: str, unit_cost: str):
             "unit": sku[0]["unit"],
             "unit_cost_cny": decimal_text(price, "unit_cost"),
             "range": span,
+            "applied_filters": query.applied_filters(),
             "data_cutoff": cutoff,
             "affected_orders": len(
                 {e["order_id"] for e in original if e["kind"] in ("sale", "refund")}

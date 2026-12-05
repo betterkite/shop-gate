@@ -60,21 +60,17 @@ def funnel_stages(
     return stages
 
 
-def sell_through_ratio(stock: int, sold: int, days: int) -> float:
-    """库销比（PRD §6.2）：库存 / 日均销量；越大越滞销。
-
-    ``days`` 是观察窗口天数；销量为 0 时用 0.01 的地板值避免除零，
-    使零销量商品的库销比反映为“极高”而非无穷。
-    """
-
-    daily_rate = max(sold / max(days, 1), 0.01)
-    return round(max(stock, 0) / daily_rate, 2)
+def sell_through_ratio(stock: int, sold: int | None, days: int) -> float | None:
+    """Inventory cover uses the full window's daily average; a zero divisor is unknown."""
+    if sold is None or sold <= 0 or days <= 0:
+        return None
+    return round(stock * days / sold, 2)
 
 
-def buy_conversion_rate(sold: int, views: int) -> float:
-    """购买转化率（Buy / PV）；无页面浏览量时返回 0。"""
-
-    return round(max(sold, 0) / views, 6) if views > 0 else 0.0
+def buy_conversion_rate(sold: int | None, views: int | None) -> float | None:
+    if sold is None or views is None or views <= 0:
+        return None
+    return round(sold / views, 6)
 
 
 async def fetch_all(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -546,22 +542,42 @@ async def channel_metrics(
     return rows
 
 
+def _inventory_scope(
+    shop_id: int | None, item_ids: list[int] | None, category_ids: list[int] | None
+) -> tuple[str, tuple[Any, ...]]:
+    clauses, params = [], []
+    if shop_id is not None:
+        clauses.append("i.shop_id = %s")
+        params.append(shop_id)
+    if item_ids:
+        clauses.append("i.item_id = ANY(%s)")
+        params.append(item_ids)
+    if category_ids:
+        clauses.append("i.category_id = ANY(%s)")
+        params.append(category_ids)
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), tuple(params)
+
+
 async def inventory_risk(
     start: date,
     end: date,
     limit: int = 20,
+    *, shop_id: int | None = None, item_ids: list[int] | None = None,
+    category_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     days = (end - start).days + 1
+    where, scope = _inventory_scope(shop_id, item_ids, category_ids)
     rows = await fetch_all(
         """
         SELECT
           i.item_id,
           i.title,
+          i.shop_id,
           i.category_id,
           i.price,
           i.stock,
-          COALESCE(s.sold, 0) AS sold,
-          COALESCE(s.views, 0) AS views
+          s.sold AS sold,
+          s.views AS views
         FROM commerce.items i
         LEFT JOIN (
           SELECT item_id, SUM(buy) AS sold, SUM(pv) AS views
@@ -569,22 +585,29 @@ async def inventory_risk(
           WHERE stat_date >= %s AND stat_date <= %s
           GROUP BY item_id
         ) s ON s.item_id = i.item_id
-        ORDER BY i.item_id
-        """,
-        (start, end),
+        """ + where + " ORDER BY i.item_id",
+        (start, end, *scope),
     )
     for row in rows:
         row["price"] = float(row["price"])
-        row["sold"] = int(row["sold"] or 0)
-        row["views"] = int(row["views"] or 0)
+        row["sold"] = int(row["sold"]) if row["sold"] is not None else None
+        row["views"] = int(row["views"]) if row["views"] is not None else None
         row["window_days"] = days
         row["sell_through_ratio"] = sell_through_ratio(row["stock"], row["sold"], days)
         row["buy_conversion"] = buy_conversion_rate(row["sold"], row["views"])
-    rows.sort(key=lambda row: row["sell_through_ratio"], reverse=True)
+    # Keep undefined ratios outside the numeric ranking. Explicit zero sales precede
+    # absent activity when there is room to show additional rows.
+    rows.sort(key=lambda r: (
+        r["sell_through_ratio"] is None, r["sold"] is None,
+        -(r["sell_through_ratio"] or 0), r["item_id"],
+    ))
     return rows[:limit]
 
 
-async def inventory_health(start: date, end: date) -> dict[str, Any]:
+async def inventory_health(
+    start: date, end: date, *, shop_id: int | None = None,
+    item_ids: list[int] | None = None, category_ids: list[int] | None = None,
+) -> dict[str, Any]:
     """返回全量商品的库存健康汇总，而不是只统计风险 Top N。
 
     库销比接口按风险排序，直接用它计算动销占比会把观察窗口截断在
@@ -592,6 +615,7 @@ async def inventory_health(start: date, end: date) -> dict[str, Any]:
     覆盖全部商品，并把无库存商品单独列出，供 BI 看板使用。
     """
 
+    where, scope = _inventory_scope(shop_id, item_ids, category_ids)
     rows = await fetch_all(
         """
         SELECT
@@ -601,8 +625,9 @@ async def inventory_health(start: date, end: date) -> dict[str, Any]:
             WHERE COALESCE(i.stock, 0) > 0 AND COALESCE(m.sold, 0) > 0
           ) AS moving_items,
           COUNT(*) FILTER (
-            WHERE COALESCE(i.stock, 0) > 0 AND COALESCE(m.sold, 0) = 0
+            WHERE COALESCE(i.stock, 0) > 0 AND m.sold = 0
           ) AS stagnant_items,
+          COUNT(*) FILTER (WHERE i.stock > 0 AND m.sold IS NULL) AS unknown_sales_items,
           COUNT(*) FILTER (WHERE COALESCE(i.stock, 0) = 0) AS out_of_stock_items,
           COALESCE(SUM(m.sold), 0) AS sold_units,
           COALESCE(SUM(i.stock), 0) AS stock_units
@@ -613,8 +638,8 @@ async def inventory_health(start: date, end: date) -> dict[str, Any]:
           WHERE stat_date >= %s AND stat_date <= %s
           GROUP BY item_id
         ) m ON m.item_id = i.item_id
-        """,
-        (start, end),
+        """ + where,
+        (start, end, *scope),
     )
     row = rows[0] if rows else {}
     total_items = int(row.get("total_items") or 0)
@@ -625,6 +650,7 @@ async def inventory_health(start: date, end: date) -> dict[str, Any]:
         "in_stock_items": in_stock_items,
         "moving_items": moving_items,
         "stagnant_items": int(row.get("stagnant_items") or 0),
+        "unknown_sales_items": int(row.get("unknown_sales_items") or 0),
         "out_of_stock_items": int(row.get("out_of_stock_items") or 0),
         "sold_units": int(row.get("sold_units") or 0),
         "stock_units": int(row.get("stock_units") or 0),

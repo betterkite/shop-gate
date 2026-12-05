@@ -1393,22 +1393,33 @@ export class PreviewManager {
   }
 
   /**
-   * Reclaim previews owned by this process after their durable project record
-   * has been deleted by another process (normally the Web application).
+   * Release owned previews when another process deletes the project or clears its
+   * published address. A starting preview has no published address yet.
    */
-  public async cleanupDeletedProjects(): Promise<string[]> {
+  public async reconcileOwnedPreviews(): Promise<string[]> {
     const cleaned: string[] = [];
-    for (const projectId of Array.from(this.processes.keys())) {
+    for (const [projectId, owned] of Array.from(this.processes.entries())) {
+      const published = owned.status === 'running' && !this.startOperations.has(projectId);
       try {
         const project = await getProjectById(projectId);
-        if (project) continue;
-        await this.queueShutdown(projectId, () =>
-          this.terminateTrackedProcess(projectId),
-        );
+        if (this.processes.get(projectId) !== owned) continue;
+        if (project) {
+          if (!published || this.startOperations.has(projectId) ||
+              project.status !== 'idle' || project.previewPort !== null || project.previewUrl !== null) continue;
+          // The address was withdrawn. Detach before signaling so this child's
+          // exit callback cannot clear the address of a newer preview.
+          await this.queueShutdown(projectId, async () => {
+            if (this.processes.get(projectId) !== owned) return;
+            this.processes.delete(projectId);
+            await terminatePreviewProcess(owned);
+          });
+        } else {
+          await this.queueShutdown(projectId, () => this.terminateTrackedProcess(projectId));
+        }
         cleaned.push(projectId);
       } catch (error) {
         console.error(
-          `[PreviewManager] Failed to reconcile deleted project ${projectId}:`,
+          `[PreviewManager] Failed to reconcile preview for project ${projectId}:`,
           error,
         );
       }

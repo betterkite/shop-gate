@@ -113,6 +113,7 @@ npm run db:restore:release -- \
 
 - `shopgate-web.service`：启动经过 production preflight 的 standalone Web；
 - `shopgate-commerce-data.service`：按锁文件启动 commerce-data API；
+- `shopgate-workbench-worker.service` 负责助手对话、协作流程、评测、定时任务和结果交付。先执行 `npm run prisma:deploy`，再从产品 checkout 启动服务。将数据库地址、工作台模型配置和已登记的渠道配置放入私有 `/etc/shopgate/workbench-worker.env`。在 **Agent 工作台 → 运行与用量** 核对四类后台任务的最近检查时间。
 - `shopgate-generation-worker.service`：消费 PostgreSQL generation job，执行领域 handler、自动验证和失败重试；
 - `shopgate-auth-cleanup.timer`：每日清理过期会话、验证记录，并执行审计保留策略；
 - `shopgate-backup.timer`：每 6 小时生成一次带校验清单的备份。

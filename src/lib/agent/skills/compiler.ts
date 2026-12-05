@@ -302,28 +302,20 @@ async function readTextEntryFromPackage(
   label: string,
 ): Promise<string> {
   let found = false;
-  let tooLarge = false;
   let totalBytes = 0;
   const chunks: Buffer[] = [];
-  await tar.t({
+  await tar.list({
     file: packagePath,
-    onentry: (entry) => {
+    async onEntry(entry) {
       const normalized = entry.path.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');
       if (normalized !== entryPath || entry.type !== 'File') return;
       found = true;
-      entry.on('data', (chunk: Buffer | string) => {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        totalBytes += buffer.byteLength;
-        if (totalBytes > 4 * 1024 * 1024) {
-          tooLarge = true;
-          return;
-        }
-        chunks.push(buffer);
-      });
+      totalBytes += entry.size;
+      if (totalBytes > 4 * 1024 * 1024) throw new Error(`${label} 超过 4MB 读取上限`);
+      chunks.push(Buffer.from(await entry.bytes()));
     },
   });
   if (!found) throw new Error(`${label} 不存在或不是普通文件`);
-  if (tooLarge) throw new Error(`${label} 超过 4MB 读取上限`);
   const content = Buffer.concat(chunks).toString('utf8');
   if (!content.trim()) throw new Error(`${label} 为空`);
   return content;
@@ -608,11 +600,9 @@ async function assertSafePackageEntries(
   const seen = new Set<string>();
   const files = new Map<string, Buffer>();
   let totalBytes = 0;
-  let validationError: Error | null = null;
-  await tar.t({
+  await tar.list({
     file: packagePath,
-    onentry: (entry) => {
-      if (validationError) return;
+    async onEntry(entry) {
       const normalized = entry.path.replace(/^(?:\.\/)+/, '');
       const canonical = normalized.replace(/\/$/, '');
       const segments = canonical.split('/');
@@ -623,52 +613,41 @@ async function assertSafePackageEntries(
         segments.some((segment) => !segment || segment === '.' || segment === '..') ||
         (canonical !== skillId && !canonical.startsWith(prefix))
       ) {
-        validationError = new Error(
+        throw new Error(
           `PI Agent Skill ${skillId} 安装包包含越界条目：${normalized}`,
         );
-        return;
       }
       if (seen.has(canonical)) {
-        validationError = new Error(`PI Agent Skill ${skillId} 安装包包含重复条目。`);
-        return;
+        throw new Error(`PI Agent Skill ${skillId} 安装包包含重复条目。`);
       }
       seen.add(canonical);
       canonicalEntries.push(canonical);
       if (!['File', 'Directory'].includes(entry.type)) {
-        validationError = new Error(
+        throw new Error(
           `PI Agent Skill ${skillId} 安装包包含不安全类型：${entry.type}`,
         );
-        return;
       }
       if (entry.type === 'File') {
         if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_PACKAGE_FILE_BYTES) {
-          validationError = new Error(`PI Agent Skill ${skillId} 安装包包含尺寸无效的文件。`);
-          return;
+          throw new Error(`PI Agent Skill ${skillId} 安装包包含尺寸无效的文件。`);
         }
         totalBytes += entry.size;
         if (totalBytes > MAX_PACKAGE_TOTAL_BYTES) {
-          validationError = new Error(`PI Agent Skill ${skillId} 安装包展开后超过 50MB。`);
+          throw new Error(`PI Agent Skill ${skillId} 安装包展开后超过 50MB。`);
         }
         const relativePath = canonical.slice(prefix.length);
         if (!relativePath) {
-          validationError = new Error(`PI Agent Skill ${skillId} 安装包文件路径无效。`);
-          return;
+          throw new Error(`PI Agent Skill ${skillId} 安装包文件路径无效。`);
         }
         if (relativePath.startsWith('scripts/') && ((entry.mode ?? 0) & 0o111) === 0) {
-          validationError = new Error(
+          throw new Error(
             `PI Agent Skill ${skillId} 安装包脚本不可执行：${relativePath}`,
           );
-          return;
         }
-        const chunks: Buffer[] = [];
-        entry.on('data', (chunk: Buffer | string) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        });
-        entry.on('end', () => files.set(relativePath, Buffer.concat(chunks)));
+        files.set(relativePath, Buffer.from(await entry.bytes()));
       }
     },
   });
-  if (validationError !== null) throw validationError;
   if (canonicalEntries.length === 0 || canonicalEntries.length > MAX_PACKAGE_ENTRIES) {
     throw new Error(`PI Agent Skill ${skillId} 安装包条目数量无效。`);
   }

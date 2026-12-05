@@ -299,7 +299,7 @@ def run_report(connection, scope, report, *, export=False, evidence=False):
     )
     ordered = known + [r for r in data if r.get(sort) is None]
     if evidence:
-        return report_evidence(scope, report, span, cutoff, ordered, columns)
+        return report_evidence(scope, report, span, cutoff, ordered, columns, q.applied_filters())
     if export:
         output = StringIO(newline="")
         output.write("\ufeff")
@@ -344,7 +344,7 @@ def export_cell(key, value):
     return text
 
 
-def report_evidence(scope, report, span, cutoff, ordered, columns):
+def report_evidence(scope, report, span, cutoff, ordered, columns, filters):
     labels = report_columns(report.report_type)
     fields = {k: k for k in COMMON if k in labels}
     if report.report_type == "refunds":
@@ -368,6 +368,9 @@ def report_evidence(scope, report, span, cutoff, ordered, columns):
         "version": scope.version,
         "accounting_revision": scope.version,
         "algorithm_version": "report-v1",
+        "applied_filters": filters,
+        "report_type": report.report_type,
+        "report_search": report.search,
         "range": span,
         "data_cutoff": cutoff,
         "summary": {"metrics": summary, "quality": {"report_rows": len(ordered)}},

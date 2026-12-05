@@ -1,0 +1,25 @@
+[Unit]
+Description=Shop Gate Agent workflows and scheduled delivery
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shopgate
+Group=shopgate
+WorkingDirectory=/opt/shopgate/current
+EnvironmentFile=/etc/shopgate/workbench-worker.env
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node --import tsx scripts/workers/workbench-worker.ts
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=180s
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

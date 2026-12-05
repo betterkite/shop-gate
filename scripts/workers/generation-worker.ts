@@ -169,7 +169,7 @@ async function tick(workerLeaseOwner: string): Promise<number> {
   const now = Date.now();
   if (now >= nextPreviewReconcileAt) {
     nextPreviewReconcileAt = now + previewReconcileIntervalMs;
-    const cleaned = await previewManager.cleanupDeletedProjects();
+    const cleaned = await previewManager.reconcileOwnedPreviews();
     if (cleaned.length > 0) {
       console.log(JSON.stringify({
         event: 'generation_worker_preview_reconciled',

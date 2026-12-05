@@ -13,18 +13,21 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 });
 import { reportSettings } from '../report-config';
-export const biAgentPageScopeSchema = z.object({
-  module: z.enum(['overview', 'channels', 'stores', 'products', 'profit', 'refunds', 'reports', 'costs']),
-  report: reportSettings.optional(),
-  start: date.optional(), end: date.optional(),
+export const biAgentFiltersSchema = z.object({
   refund_reason_id: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   refund_type: z.enum(['refund_only', 'return', 'unshipped_cancel']).optional(), refund_search: text(200).optional(),
-  refund_basis: z.enum(['payment', 'occurred']).default('payment'),
   channel_ids: identifiers, store_ids: identifiers, product_ids: identifiers,
   sku_ids: identifiers, listing_ids: identifiers,
   group_condition: z.enum(Object.keys(PRODUCT_CONDITIONS) as [ProductCondition, ...ProductCondition[]]).optional(),
   condition_grain: z.enum(['product', 'sku', 'listing']).optional(), condition_start: date.optional(), condition_end: date.optional(),
   category: text(200).optional(), search: text(200).default(''),
+});
+export const biAgentPageScopeSchema = z.object({
+  module: z.enum(['overview', 'channels', 'stores', 'products', 'profit', 'refunds', 'reports', 'costs']),
+  report: reportSettings.optional(),
+  start: date.optional(), end: date.optional(),
+  refund_basis: z.enum(['payment', 'occurred']).default('payment'),
+  ...biAgentFiltersSchema.shape,
 }).strict().refine((scope) => !scope.report || scope.module === 'reports')
   .refine((scope) => !scope.start || !scope.end || scope.start <= scope.end)
   .refine((scope) => scope.group_condition

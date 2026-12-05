@@ -350,7 +350,7 @@ describe('PreviewManager start concurrency', () => {
     await manager.start('project-preview');
     mocks.getProjectById.mockResolvedValueOnce(null);
 
-    await expect(manager.cleanupDeletedProjects()).resolves.toEqual([
+    await expect(manager.reconcileOwnedPreviews()).resolves.toEqual([
       'project-preview',
     ]);
     expect(manager.getStatus('project-preview')).toMatchObject({
@@ -358,6 +358,21 @@ describe('PreviewManager start concurrency', () => {
       status: 'stopped',
       url: null,
     });
+  });
+
+  it('keeps a published preview and releases it after a stop in the web process', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200 }));
+    const manager = new PreviewManager();
+    const live = await manager.start('project-preview');
+    mocks.getProjectById.mockResolvedValueOnce({ previewPort: live.port, previewUrl: live.url, status: 'running' });
+    await expect(manager.reconcileOwnedPreviews()).resolves.toEqual([]);
+    expect(manager.getStatus('project-preview').status).toBe('running');
+
+    mocks.getProjectById.mockResolvedValueOnce({ previewPort: null, previewUrl: null, status: 'idle' });
+    mocks.updateProject.mockClear();
+    await expect(manager.reconcileOwnedPreviews()).resolves.toEqual(['project-preview']);
+    expect(manager.getStatus('project-preview').status).toBe('stopped');
+    expect(mocks.updateProject).not.toHaveBeenCalled();
   });
 
   it('releases all locally owned previews without requiring project rows', async () => {

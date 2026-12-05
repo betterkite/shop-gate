@@ -278,6 +278,9 @@ def create_commerce_router() -> APIRouter:
     async def inventory_risk(
         start: Annotated[str | None, Query()] = None,
         end: Annotated[str | None, Query()] = None,
+        shop_id: Annotated[int | None, Query(gt=0, le=9223372036854775807)] = None,
+        item_id: Annotated[list[int] | None, Query(max_length=200)] = None,
+        category_id: Annotated[list[int] | None, Query(max_length=200)] = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 20,
     ) -> dict[str, Any]:
         end_date = _parse_date(end, date.today())
@@ -285,12 +288,19 @@ def create_commerce_router() -> APIRouter:
         start_date = _parse_date(start, end_date - timedelta(days=8))
         if start_date is None or start_date > end_date:
             raise HTTPException(status_code=400, detail="start 不能晚于 end")
+        identifiers = (item_id or []) + (category_id or [])
+        if any(not 0 < value <= 9223372036854775807 for value in identifiers):
+            raise HTTPException(status_code=422, detail="商品和类目编号须为有效的正整数")
+        scope = {"shop_id": shop_id, "item_ids": item_id, "category_ids": category_id}
         return {
+            "scope": scope,
+            "stock_as_of": None,
+            "stock_basis": "库存来自商品目录当前记录，未记录盘点日期。",
             "start": start_date.isoformat(),
             "end": end_date.isoformat(),
             "synthetic_fields": ["price", "stock"],
-            "items": await retail.inventory_risk(start_date, end_date, limit),
-            "health": await retail.inventory_health(start_date, end_date),
+            "items": await retail.inventory_risk(start_date, end_date, limit, **scope),
+            "health": await retail.inventory_health(start_date, end_date, **scope),
         }
 
     @router.get("/items")
@@ -360,12 +370,14 @@ def create_commerce_router() -> APIRouter:
         filter_value: Annotated[str | None, Query(max_length=120)] = None,
         start: Annotated[str | None, Query(max_length=10)] = None,
         end: Annotated[str | None, Query(max_length=10)] = None,
+        include_funnel: bool = False,
     ) -> dict[str, Any]:
         """返回可按下钻范围刷新的日趋势。"""
 
         try:
+            options = {"include_funnel": True} if include_funnel else {}
             return await analytics.analytics_trend(
-                dataset_id, dimension, value, filter_dimension, filter_value, start, end
+                dataset_id, dimension, value, filter_dimension, filter_value, start, end, **options
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error

@@ -6,7 +6,7 @@ import {
 } from '@/lib/domains/retail/intent';
 import { buildRetailProjectSettings, getExecutionRetailCapability, getRetailCapability } from '@/lib/domains/retail/capabilities';
 import {
-  rewriteRetailQuery,
+  matchRetailDelivery, rewriteRetailQuery,
   type RetailQueryRewriteResult,
 } from '@/lib/domains/retail/query-rewrite';
 import {
@@ -432,6 +432,38 @@ function inferCapabilityId(params: {
   return params.profileCapabilityId;
 }
 
+const answerOnlyExcludedArtifacts = new Set([
+  DATA_AGENT_ARTIFACT_CONTRACTS_RELATIVE_PATH,
+  DATA_AGENT_VISUAL_VALIDATION_RELATIVE_PATH,
+  DATA_AGENT_VALIDATION_RELATIVE_PATH,
+  'app/page.tsx',
+]);
+const answerValidationRules = [
+  '必须先解析商品/类目实体（或明确说明是全库口径），再获取真实行为或经营数据。',
+  '必须生成数据信源渠道和质量证据文件，并说明抽样窗口。',
+  '回答必须区分真实行为数据、计算结果和字段缺失限制。',
+  '只做问答时不得写入看板源码、启动构建、视觉验证或持久预览。',
+];
+function answerArtifacts(artifacts: string[]) {
+  return artifacts.filter(artifact => !answerOnlyExcludedArtifacts.has(artifact));
+}
+
+export async function saveRetailDataFallback(projectPath: string, plan: RetailRunPlan, missing: string[]) {
+  if (!plan.queryRewrite) throw new Error('缺少本轮问题的分析计划。');
+  const note = '本次改用问答。当前范围缺少' + missing.join('、') + '。请说明已能核对的结果和缺项。';
+  const rewrite: RetailQueryRewriteResult = { ...plan.queryRewrite, outputIntent: 'answer',
+    rewrittenQuery: plan.queryRewrite.rewrittenQuery.replace(/输出方式：[^\n]*/u, '输出方式：只做分析问答') + '\n' + note };
+  const next: RetailRunPlan = { ...plan, queryRewrite: rewrite, visualization: { ...plan.visualization, required: false },
+    analysisSteps: [...buildAnalysisSteps(plan.capabilityId, plan.entities.length > 0, plan.question, 'answer'), note],
+    expectedArtifacts: answerArtifacts(plan.expectedArtifacts), validationRules: [...answerValidationRules] };
+  await Promise.all([
+    writeWorkspaceJsonAtomic(projectPath, RETAIL_QUERY_REWRITE_RELATIVE_PATH, rewrite),
+    writeWorkspaceJsonAtomic(projectPath, DATA_AGENT_TASK_RELATIVE_PATH, projectRetailRewriteToDataAgentTask(rewrite)),
+    writeWorkspaceJsonAtomic(projectPath, DATA_AGENT_PLAN_RELATIVE_PATH, projectRetailPlanToDataAgentPlan(next)),
+  ]);
+  return next;
+}
+
 function buildAnalysisSteps(
   capabilityId: string,
   hasEntities: boolean,
@@ -699,6 +731,18 @@ export async function writeInitialRunPlan(params: {
     resolvedEntityCount: explicitEntities.length,
   });
   const capability = getRetailCapability(inferredCapabilityId);
+  const requestedVariantId = inheritPreviousPlan && !hasExplicitVariantReselection(planningInstruction)
+    ? params.previousPlan?.visualization?.variantId : null;
+  if (queryRewrite.delivery) {
+    const presentation = matchRetailDelivery(queryRewrite.delivery.requested, queryRewrite.delivery.needs,
+      capability.id, planningInstruction, requestedVariantId);
+    const note = presentation.delivery.missing.length
+      ? '当前看板无法完整展示这次问题所需的明细，使用问答并列出可核对的数据。' : '';
+    queryRewrite = { ...queryRewrite, ...presentation,
+      rewrittenQuery: queryRewrite.rewrittenQuery.replace(/输出方式：[^\n]*/u,
+        '输出方式：' + (presentation.outputIntent === 'dashboard' ? '生成可验证看板' : '只做分析问答')) + (note ? '\n' + note : '') };
+  }
+
   const executionCapability = capability.id === 'catalog_structure'
     ? capability
     : getExecutionRetailCapability(capability.id);
@@ -784,31 +828,13 @@ export async function writeInitialRunPlan(params: {
     ])
   );
   const answerOnly = queryRewrite.outputIntent === 'answer';
-  const answerOnlyExcludedArtifacts = new Set([
-    DATA_AGENT_ARTIFACT_CONTRACTS_RELATIVE_PATH,
-    DATA_AGENT_VISUAL_VALIDATION_RELATIVE_PATH,
-    DATA_AGENT_VALIDATION_RELATIVE_PATH,
-    'app/page.tsx',
-  ]);
-  const effectiveExpectedArtifacts = answerOnly
-    ? expectedArtifacts.filter((artifact) => !answerOnlyExcludedArtifacts.has(artifact))
-    : expectedArtifacts;
-  const effectiveValidationRules = answerOnly
-    ? [
-        '必须先解析商品/类目实体（或明确说明是全库口径），再获取真实行为或经营数据。',
-        '必须生成数据信源渠道和质量证据文件，并说明抽样窗口。',
-        '回答必须区分真实行为数据、计算结果和字段缺失限制。',
-        '只做问答时不得写入看板源码、启动构建、视觉验证或持久预览。',
-      ]
-    : validationRules;
+  const effectiveExpectedArtifacts = answerOnly ? answerArtifacts(expectedArtifacts) : expectedArtifacts;
+  const effectiveValidationRules = answerOnly ? [...answerValidationRules] : validationRules;
   const visualizationTemplate = serializeRetailVisualizationTemplate(capability.id, {
     instruction: planningInstruction,
     // Planning 阶段只固定显式实体引用；名称候选只是澄清提示，不是已解析实体。
     entityCount: entities.length > 0 ? entities.length : undefined,
-    requestedVariantId:
-      inheritPreviousPlan && !hasExplicitVariantReselection(planningInstruction)
-        ? params.previousPlan?.visualization?.variantId
-        : null,
+    requestedVariantId,
   });
 
   const plan: RetailRunPlan = {

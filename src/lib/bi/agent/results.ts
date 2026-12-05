@@ -11,6 +11,7 @@ import { readBiAgentLedger } from './ledger';
 
 import { writeFenced, assertBiAgentResultFence, type BiAgentResultFence } from './fence';
 export { assertBiAgentResultFence, type BiAgentResultFence } from './fence';
+import { operatingMethod } from './operating-methods';
 import { definitionsForAnswer } from './metric-sources';
 
 const problem = () => new BiAgentProblem('BI_AGENT_CONFLICT', 409, '分析执行已变化或结果不完整，请重新提问。');
@@ -152,7 +153,7 @@ async function readableRun(authority: BiAgentAuthority, runId: string, client: P
   if (current.actorId !== authority.actorId) throw problem();
   const run = await client.agentRun.findFirst({ where: { id: runId, actorUserId: current.actorId,
     biRequestId: { not: null }, scope: { workspaceId: current.workspaceId, kind: 'bi_dataset' } },
-  select: { id: true, status: true, scope: { select: { datasetId: true } }, biRequest: { select: { conversationId: true, datasetVersion: true, pageScope: true } } } });
+  select: { id: true, status: true, skillHash: true, scope: { select: { datasetId: true } }, biRequest: { select: { conversationId: true, datasetVersion: true, pageScope: true } } } });
   if (!run) throw new BiAgentProblem('BI_AGENT_NOT_FOUND', 404, '分析不存在或当前账号无权查看。');
   return run;
 }
@@ -164,8 +165,15 @@ export async function readBiAgentAnswer(authority: BiAgentAuthority, runId: stri
   if (!answer) throw problem();
   const content = biAgentAnswerSchema.parse(answer.content);
   const definitions = await definitionsForAnswer(client, runId, content);
+  const scope = biAgentPageScopeSchema.parse(run.biRequest!.pageScope);
+  const method = operatingMethod(scope.module);
+  const used = await client.agentToolExecution.findMany({ where: { runId, status: 'succeeded',
+    toolName: { in: ['metric_dictionary', 'query_ledger', 'read_result_page'] } },
+    select: { toolName: true }, distinct: ['toolName'], orderBy: { toolName: 'asc' } });
   await readableRun(authority, runId, client);
-  return { status: run.status, dataset_id: run.scope?.datasetId, conversation_id: run.biRequest!.conversationId, dataset_version: run.biRequest!.datasetVersion,
+  return { status: run.status, method: run.skillHash === 'sha256:' + hashPiAgentProvenance(method)
+    ? { title: method.title, version: method.version, guidance: method.guidance, uri: method.uri } : null,
+    reads: used.map(tool => tool.toolName), dataset_id: run.scope?.datasetId, conversation_id: run.biRequest!.conversationId, dataset_version: run.biRequest!.datasetVersion,
     page_scope: run.biRequest!.pageScope, answer: content, definitions };
 }
 

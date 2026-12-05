@@ -1,3 +1,6 @@
+// Load the real SDK during suite collection so the tool-loop deadline measures execution.
+import '@earendil-works/pi-agent-core';
+import '@earendil-works/pi-ai';
 import { describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -142,7 +145,7 @@ describe('PiAgentRunEngine', () => {
         [{
           id: 'call-lookup',
           name: 'lookup',
-          arguments: '{"symbol":"600519.SH"}',
+          arguments: '{"sku":"SKU-001"}',
         }],
         usage({ input: 10, output: 3, cached: 4, cacheMiss: 6 }),
       ),
@@ -171,10 +174,10 @@ describe('PiAgentRunEngine', () => {
       tools: [
         {
           name: 'lookup',
-          description: 'Look up a symbol.',
+          description: 'Look up a product by SKU.',
           inputSchema: objectSchema(
-            { symbol: { type: 'string' } },
-            ['symbol'],
+            { sku: { type: 'string' } },
+            ['sku'],
           ),
           effect: 'read',
           execute: lookup,

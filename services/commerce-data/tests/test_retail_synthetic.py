@@ -53,8 +53,10 @@ def test_funnel_stages_exposes_unique_user_reach() -> None:
 
 
 def test_sell_through_ratio_floor_and_ranking() -> None:
-    assert sell_through_ratio(stock=0, sold=0, days=9) == 0.0
-    assert sell_through_ratio(stock=100, sold=0, days=9) == 100 / 0.01
+    assert sell_through_ratio(stock=0, sold=0, days=9) is None
+    assert sell_through_ratio(stock=100, sold=0, days=9) is None
+    assert sell_through_ratio(100, None, 9) is None
+    assert sell_through_ratio(1, 1, 365) == 365
     low = sell_through_ratio(stock=100, sold=900, days=9)
     high = sell_through_ratio(stock=1000, sold=90, days=9)
     assert low < high
@@ -62,7 +64,9 @@ def test_sell_through_ratio_floor_and_ranking() -> None:
 
 def test_buy_conversion_rate_uses_pv_denominator() -> None:
     assert buy_conversion_rate(sold=25, views=1000) == 0.025
-    assert buy_conversion_rate(sold=25, views=0) == 0.0
+    assert buy_conversion_rate(sold=25, views=0) is None
+    assert buy_conversion_rate(sold=0, views=20) == 0.0
+    assert buy_conversion_rate(sold=None, views=None) is None
 
 
 def test_parse_iso_date_accepts_and_rejects() -> None:
@@ -269,3 +273,25 @@ def test_batched_events_keeps_tail() -> None:
     events = iter([{"n": index} for index in range(25)])
     batches = list(batched_events(events, batch_size=10))
     assert [len(batch) for batch in batches] == [10, 10, 5]
+
+
+def test_inventory_ranking_keeps_unknown_sales_separate_from_real_zero(monkeypatch):
+    import asyncio
+    from datetime import date
+
+    from shopgate_commerce_data import retail
+
+    async def result_rows(sql, params):
+        assert "s.sold AS sold" in sql
+        assert params == (date(2026, 9, 1), date(2026, 9, 9))
+        return [
+            {"item_id": key, "stock": 100, "price": 10, "sold": sold, "views": views}
+            for key, sold, views in [(1, None, None), (2, 0, 10), (3, 9, 90), (4, 3, 0)]
+        ]
+
+    monkeypatch.setattr(retail, "fetch_all", result_rows)
+    result = asyncio.run(retail.inventory_risk(date(2026, 9, 1), date(2026, 9, 9)))
+    assert [r["item_id"] for r in result] == [4, 3, 2, 1]
+    assert [r["sell_through_ratio"] for r in result] == [300, 100, None, None]
+    assert [r["buy_conversion"] for r in result] == [None, 0.1, 0.0, None]
+    assert [r["sold"] for r in result] == [3, 9, 0, None]

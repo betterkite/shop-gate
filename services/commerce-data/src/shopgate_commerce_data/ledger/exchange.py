@@ -462,22 +462,21 @@ def preview_import(
         )
         # Immutable canonical staging is scoped in PG, not raw upload files in Git or model context.
         for resource, entries in records.items():
-            if entries:
-                with connection.cursor() as cursor:
-                    cursor.executemany(
-                        "INSERT INTO bi.import_rows VALUES (%s,%s,%s,%s,%s,%s)",
-                        [
-                            (
-                                scope.workspace_id,
-                                scope.dataset_id,
-                                batch_id,
-                                resource,
-                                ordinal,
-                                Jsonb(record),
-                            )
-                            for ordinal, record in enumerate(entries, 1)
-                        ],
-                    )
+            for offset in range(0, len(entries), IMPORT_CHUNK_SIZE):
+                connection.execute(
+                    "INSERT INTO bi.import_rows "
+                    "(workspace_id,dataset_id,batch_id,resource_type,row_number,record) "
+                    "SELECT %s,%s,%s,%s,%s + entry.ordinality,entry.value "
+                    "FROM jsonb_array_elements(%s) WITH ORDINALITY AS entry(value,ordinality)",
+                    (
+                        scope.workspace_id,
+                        scope.dataset_id,
+                        batch_id,
+                        resource,
+                        offset,
+                        Jsonb(entries[offset : offset + IMPORT_CHUNK_SIZE]),
+                    ),
+                )
         preview_id = None
         if not errors:
             preview_id = create_preview(

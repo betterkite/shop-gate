@@ -1,7 +1,22 @@
 import fs from 'node:fs/promises';
+import { globSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
+import { NextRequest } from 'next/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requireWorkbenchAccess, WorkbenchProblem, type WorkbenchMode } from '@/lib/workbench/access';
+
+vi.mock('@/lib/auth/access', () => ({ getAuthSession: vi.fn() }));
+vi.mock('@/lib/workbench/access', async original => ({
+  ...await original<typeof import('@/lib/workbench/access')>(), requireWorkbenchAccess: vi.fn(),
+}));
+const unexpectedDatabaseAccess = vi.hoisted(() => vi.fn((): never => {
+  throw new Error('Route accessed the database before authorization');
+}));
+vi.mock('@/lib/db/client', () => ({ prisma: new Proxy({}, { get: unexpectedDatabaseAccess }) }));
+afterEach(() => vi.unstubAllGlobals());
 
 const ROOT = path.resolve(process.cwd());
 const APP_API_ROOT = path.join(ROOT, 'src', 'app', 'api');
@@ -15,12 +30,12 @@ const PUBLIC_ROUTE_FILES = new Set([
 const ROUTE_BOUNDARY = /\b(?:requireAction|requireAdminSession|requireAuthSession|toNextJsHandler)\s*\(/;
 const ROUTE_HANDLER = /export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|export\s+default\s+(?:async\s+)?function\b/;
 
-async function listTypeScriptFiles(directory: string): Promise<string[]> {
+async function listSourceFiles(directory: string): Promise<string[]> {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   const nested = await Promise.all(entries.map(async (entry) => {
     const absolute = path.join(directory, entry.name);
-    if (entry.isDirectory()) return listTypeScriptFiles(absolute);
-    return entry.isFile() && entry.name.endsWith('.ts') ? [absolute] : [];
+    if (entry.isDirectory()) return listSourceFiles(absolute);
+    return entry.isFile() && /\.[jt]sx?$/.test(entry.name) ? [absolute] : [];
   }));
   return nested.flat();
 }
@@ -29,18 +44,201 @@ function relative(file: string): string {
   return path.relative(ROOT, file).replaceAll(path.sep, '/');
 }
 
+// A path alone never authorizes a handler. Follow the exact named import, its actual
+// exported declaration, and calls in that declaration until reaching the canonical guard.
+const httpMethod = /^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$/;
+const workbenchSources = globSync('src/{lib/workbench,app/api/workbench}/**/*.{ts,tsx,js,jsx}', { cwd: ROOT })
+  .map(file => file.replaceAll(path.sep, '/'))
+  .filter(file => !file.endsWith('.d.ts') && !file.endsWith('.test.ts'));
+function workbenchRoute(file: string) {
+  return file.startsWith('src/app/api/workbench/') && /\/route\.[jt]sx?$/.test(file);
+}
+const routes = workbenchSources.filter(workbenchRoute).sort();
+const program = ts.createProgram(workbenchSources, {
+  baseUrl: ROOT,
+  paths: { '@/*': ['src/*'] },
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  noResolve: true,
+  noLib: true,
+  allowJs: true,
+  target: ts.ScriptTarget.Latest,
+});
+const checker = program.getTypeChecker();
+function exportedSymbols(file: string) {
+  const source = program.getSourceFile(file);
+  const symbol = source && checker.getSymbolAtLocation(source);
+  if (!symbol) throw new Error('Missing API module: ' + file);
+  return checker.getExportsOfModule(symbol);
+}
+const sharedGuard = exportedSymbols('src/lib/workbench/access.ts').find(symbol => symbol.name === 'requireWorkbenchAccess');
+if (!sharedGuard) throw new Error('Missing requireWorkbenchAccess export');
+
+function callsBoundary(symbol: ts.Symbol, visited = new Set<ts.Symbol>()): boolean {
+  // Alias resolution also handles relative imports, renamed imports and re-exports.
+  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  if (target === sharedGuard) return true;
+  if (visited.has(target)) return false;
+  visited.add(target);
+  const definition = target.valueDeclaration;
+  if (!definition) return false;
+  const fn = ts.isVariableDeclaration(definition) ? definition.initializer : definition;
+  if (!fn || !(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || !fn.body) return false;
+  function visit(node: ts.Node): boolean {
+    if (ts.isFunctionDeclaration(node)) return false; // Follow local helpers from their call sites.
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const callee = checker.getSymbolAtLocation(node.expression);
+      if (callee && callsBoundary(callee, visited)) return true;
+    }
+    return ts.forEachChild(node, child => visit(child) || undefined) === true;
+  }
+  return visit(fn.body);
+}
+
+const methodsByRoute = new Map(
+  routes.map(file => [file, exportedSymbols(file).filter(s => httpMethod.test(s.name))]),
+);
+type Probe = { modes: WorkbenchMode[]; params?: Record<string, string>; query?: string; body?: object };
+function probes(file: string, method: string): Probe[] {
+  const route = file.slice('src/app/api/workbench/'.length);
+  const key = method + ' ' + route;
+  const id = '01234567-89ab-4def-8123-456789abcdef';
+  const project = '&project_id=verify-team';
+  if (key === 'GET projects/route.ts') return [{ modes: ['read'] }, { modes: ['read'], query: project }];
+  if (key === 'GET projects/handoffs/route.ts')
+    return [
+      { modes: ['read'], query: project },
+      { modes: ['read'], query: project + '&id=' + id },
+    ];
+  if (key === 'POST projects/handoffs/route.ts')
+    return [
+      { modes: ['deliver'], query: project, body: { action: 'revoke', id } },
+      {
+        modes: ['deliver'],
+        query: project,
+        body: { action: 'create', id, item_id: id, version: 1, recipient: 'member', days: 1 },
+      },
+    ];
+  if (key === 'GET projects/artifact/route.ts')
+    return [{ modes: ['read'], query: project + '&index=0&revision=receipt_' + id }];
+  if (key === 'GET projects/preview/route.ts')
+    return [{ modes: ['read'], query: project + '&revision=receipt_' + id }];
+  if (key === 'POST connections/[id]/[action]/route.ts') {
+    return ['read', 'discover', 'deliver'].map(action => ({
+      modes: [action === 'deliver' ? 'deliver' : 'run'],
+      params: { action },
+    }));
+  }
+  if (key === 'POST automation/route.ts')
+    return [
+      {
+        modes: ['edit', 'run', 'deliver'],
+        body: {
+          name: '测试',
+          flow_id: 'flow',
+          version: 1,
+          input: '',
+          connection_id: 'bound',
+          schedule: { kind: 'interval', timezone: 'UTC', minutes: 5 },
+        },
+      },
+    ];
+  if (key === 'POST automation/[planId]/route.ts')
+    return [
+      { modes: ['read', 'edit'], body: { action: 'pause' } },
+      { modes: ['read', 'run'], body: { action: 'run', request_id: '01234567-89ab-4def-8123-456789abcdef' } },
+    ];
+  if (
+    [
+      'POST chat/route.ts',
+      'POST evaluations/[suiteId]/runs/route.ts',
+      'POST agents/[agentId]/releases/[version]/test/route.ts',
+      'POST flows/[flowId]/runs/route.ts',
+      'POST flows/runs/[runId]/actions/route.ts',
+    ].includes(key)
+  )
+    return [{ modes: ['run'] }];
+  if (method === 'GET' && route.startsWith('library/'))
+    return [{ modes: ['read'] }, { modes: ['edit'], query: '&drafts=1' }];
+  return [{ modes: [method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'edit'] }];
+}
+const workbenchCases = [...methodsByRoute].flatMap(([file, symbols]) =>
+  symbols.flatMap(({ name: method }) => probes(file, method).map(probe => ({ file, method, ...probe }))),
+);
+describe('workbench request boundaries', () => {
+  it.each(workbenchCases)(
+    '$method $file requires $modes',
+    async ({ file, method, modes, query, params, body }) => {
+      const outbound = vi.fn((): never => {
+        throw new Error('Unexpected network request');
+      });
+      vi.stubGlobal('fetch', outbound);
+      const handlers = await import(/* @vite-ignore */ pathToFileURL(path.join(ROOT, file)).href);
+      expect(
+        Object.keys(handlers)
+          .filter(name => httpMethod.test(name))
+          .sort(),
+      ).toEqual(
+        methodsByRoute
+          .get(file)!
+          .map(handler => handler.name)
+          .sort(),
+      );
+      const workspaceId = 'verify-team';
+      const requested = file === 'src/app/api/workbench/spaces/route.ts' ? undefined : workspaceId;
+      const fixture = { workspaceId, actorId: 'verify-member', sessionId: 'verify-session' };
+      const guard = vi.mocked(requireWorkbenchAccess);
+      // Deny each guard in turn, so a staged write must stop at every relevant capability.
+      for (let index = 0; index < modes.length; index++) {
+        guard.mockReset().mockRejectedValue(new WorkbenchProblem(403, 'permission probe denied'));
+        for (let i = 0; i < index; i++) guard.mockResolvedValueOnce(fixture);
+        const routeParams: Record<string, string> = { ...params };
+        const pathname = file
+          .slice('src/app'.length)
+          .replace(/\/route\.[jt]sx?$/, '')
+          .replace(/\[([^\]]+)\]/g, (_, key: string) => {
+            return (routeParams[key] ??= key === 'version' ? '1' : '01234567-89ab-4def-8123-456789abcdef');
+          });
+        const url = 'http://localhost' + pathname + '?workspace_id=' + workspaceId + (query ?? '');
+        const request = new NextRequest(url, {
+          method,
+          headers: { 'Content-Type': 'application/json', origin: 'http://localhost' },
+          ...(method !== 'GET' && method !== 'HEAD' && { body: JSON.stringify(body ?? {}) }),
+        });
+        const response = await handlers[method](request, { params: Promise.resolve(routeParams) });
+        expect(guard.mock.calls).toEqual(
+          modes.slice(0, index + 1).map(mode => [request.headers, requested, mode]),
+        );
+        for (const [headers] of guard.mock.calls) expect(headers).toBe(request.headers);
+        expect(response.status).toBe(403);
+        expect(await response.text()).toContain('permission probe denied');
+        expect(unexpectedDatabaseAccess).not.toHaveBeenCalled();
+        expect(outbound).not.toHaveBeenCalled();
+      }
+    },
+  );
+});
+
 describe('API route authorization coverage', () => {
   it('keeps every concrete API/WS handler behind an explicit service-side boundary', async () => {
     const files = [
-      ...(await listTypeScriptFiles(APP_API_ROOT)),
-      ...(await listTypeScriptFiles(PAGES_API_ROOT)),
+      ...(await listSourceFiles(APP_API_ROOT)),
+      ...(await listSourceFiles(PAGES_API_ROOT)),
     ];
     const missing: string[] = [];
 
     for (const file of files) {
+      const route = relative(file);
+      if (workbenchRoute(route)) {
+        const handlers = methodsByRoute.get(route) ?? [];
+        expect(handlers.length, route).toBeGreaterThan(0);
+        for (const handler of handlers) {
+          if (!callsBoundary(handler)) missing.push(handler.name + ' ' + route);
+        }
+        continue;
+      }
       const source = await fs.readFile(file, 'utf8');
       if (!ROUTE_HANDLER.test(source)) continue;
-      const route = relative(file);
       if (PUBLIC_ROUTE_FILES.has(route)) continue;
       if (route === 'src/app/api/internal/bi/job-authorization/route.ts') {
         // An exact private service boundary, not an expansion of public allowlist.

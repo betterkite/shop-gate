@@ -1564,3 +1564,395 @@ model ApiIdempotencyOperation {
   @@index([status, quotaAccountedAt])
   @@map("api_idempotency_operations")
 }
+
+// Agent workbench models.
+
+model WorkbenchAgent {
+  workspaceId   String @map("workspace_id")
+  id            String
+  createdBy     String @map("created_by")
+  draft         Json
+  revision      Int @default(1)
+  latestVersion Int @default(0) @map("latest_version")
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  releases      WorkbenchAgentRelease[]
+
+  @@id([workspaceId, id])
+  @@map("workbench_agents")
+}
+
+model WorkbenchAgentRelease {
+  workspaceId   String @map("workspace_id")
+  agentId       String @map("agent_id")
+  version       Int
+  draftRevision Int @map("draft_revision")
+  definition    Json
+  publishedBy   String @map("published_by")
+  publishedAt   DateTime @default(now()) @map("published_at") @db.Timestamptz(3)
+  agent         WorkbenchAgent @relation(fields: [workspaceId, agentId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  operations    WorkbenchAgentOperation[]
+
+  @@id([workspaceId, agentId, version])
+  @@unique([workspaceId, agentId, draftRevision])
+  @@map("workbench_agent_releases")
+}
+
+model WorkbenchAgentOperation {
+  id          String @id
+  workspaceId String @map("workspace_id")
+  operationId String @map("operation_id")
+  actorId     String @map("actor_id")
+  agentId     String @map("agent_id")
+  version     Int
+  inputHash   String @map("input_hash")
+  state       String @default("running")
+  tokens      BigInt @default(0)
+  resultText  String? @map("result_text")
+  failure     String?
+  startedAt   DateTime @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(3)
+  release     WorkbenchAgentRelease @relation(fields: [workspaceId, agentId, version], references: [workspaceId, agentId, version], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([actorId, state, startedAt], map: "workbench_agent_operations_actor_state_time_idx")
+  @@unique([workspaceId, operationId])
+  @@map("workbench_agent_operations")
+}
+
+model WorkbenchAutomationPlan {
+  id           String                  @id
+  workspaceId  String                  @map("workspace_id")
+  actorId      String                  @map("actor_id")
+  name         String
+  flowId       String                  @map("flow_id")
+  version      Int
+  input        String
+  connectionId String?                 @map("connection_id")
+  schedule     Json
+  nextAt       DateTime?               @map("next_at") @db.Timestamptz(3)
+  createdAt    DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+  runs         WorkbenchAutomationRun[]
+
+  @@unique([workspaceId, id], map: "wb_auto_plan_scope")
+  @@index([nextAt, id], map: "wb_auto_plan_due")
+  @@map("workbench_automation_plans")
+}
+
+model WorkbenchAutomationRun {
+  id          String                 @id
+  workspaceId String                 @map("workspace_id")
+  planId      String                 @map("plan_id")
+  trigger     String
+  triggerKey  String                 @map("trigger_key")
+  scheduledAt DateTime               @map("scheduled_at") @db.Timestamptz(3)
+  createdAt   DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  status      String
+  flowAttempt Int                    @default(1) @map("flow_attempt")
+  flowRunId   String?                @map("flow_run_id")
+  flowStatus  String?                @map("flow_status")
+  output      String?
+  receipt     Json?
+  events      Json
+  availableAt DateTime               @map("available_at") @db.Timestamptz(3)
+  leaseId     String?                @map("lease_id")
+  leaseUntil  DateTime?              @map("lease_until") @db.Timestamptz(3)
+  plan        WorkbenchAutomationPlan @relation(fields: [workspaceId, planId], references: [workspaceId, id], onDelete: Cascade, onUpdate: NoAction, map: "wb_auto_run_plan")
+
+  @@unique([planId, triggerKey], map: "wb_auto_run_trigger")
+  @@index([workspaceId, planId, createdAt, id], map: "wb_auto_run_history")
+  @@index([status, availableAt, leaseUntil], map: "wb_auto_run_due")
+  // The migration enforces a partial unique index on active runs per plan.
+  @@map("workbench_automation_runs")
+}
+
+model WorkbenchBoard {
+  workspaceId String @map("workspace_id")
+  id String
+  ownerId String @map("owner_id")
+  title String
+  visibility String
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  cards WorkbenchBoardCard[]
+  @@id([workspaceId, id])
+  @@index([workspaceId, createdAt, id], map: "workbench_boards_directory")
+  @@map("workbench_boards")
+}
+
+model WorkbenchBoardCard {
+  workspaceId String @map("workspace_id")
+  boardId String @map("board_id")
+  id String
+  authorId String @map("author_id")
+  title String
+  width String @default("half")
+  position Int
+  runId String @map("run_id")
+  resultId String @map("result_id")
+  datasetId String @map("dataset_id")
+  datasetVersion Int @map("dataset_version")
+  board WorkbenchBoard @relation(fields: [workspaceId, boardId], references: [workspaceId, id], onUpdate: Cascade, onDelete: Cascade)
+  @@id([workspaceId, boardId, id])
+  @@unique([workspaceId, boardId, authorId, resultId], map: "workbench_board_card_source_key")
+  @@index([workspaceId, boardId, authorId, position], map: "workbench_board_cards_layout")
+  @@map("workbench_board_cards")
+}
+
+model WorkbenchChat {
+  workspaceId String @map("workspace_id")
+  actorId String @map("actor_id")
+  id String
+  agentId String @map("agent_id")
+  version Int
+  agentName String @map("agent_name")
+  title String
+  turnCount Int @default(0) @map("turn_count")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt DateTime @default(now()) @db.Timestamptz(3) @map("updated_at")
+  turns WorkbenchChatTurn[]
+  @@id([workspaceId, actorId, id])
+  @@index([workspaceId, actorId, updatedAt, id], map: "workbench_chats_history")
+  @@map("workbench_chats")
+}
+
+model WorkbenchChatTurn {
+  id String @id
+  workspaceId String @map("workspace_id")
+  actorId String @map("actor_id")
+  chatId String @map("chat_id")
+  seq Int
+  requestId String @map("request_id")
+  question String
+  context String
+  status String @default("queued")
+  answer String?
+  error String?
+  claimId String? @map("claim_id")
+  attempts Int @default(0)
+  availableAt DateTime @default(now()) @db.Timestamptz(3) @map("available_at")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  finishedAt DateTime? @db.Timestamptz(3) @map("finished_at")
+  chat WorkbenchChat @relation(fields: [workspaceId, actorId, chatId], references: [workspaceId, actorId, id], onDelete: Cascade, onUpdate: Cascade)
+  @@unique([workspaceId, actorId, chatId, seq])
+  @@unique([workspaceId, actorId, chatId, requestId])
+  @@index([status, availableAt, id], map: "workbench_chat_queue")
+  // The migration enforces one queued or running turn per private conversation with a partial unique index.
+  @@map("workbench_chat_turns")
+}
+
+model WorkbenchConnection {
+  id          String   @id
+  workspaceId String   @map("workspace_id")
+  catalogId   String   @map("catalog_id")
+  revision    String
+  label       String
+  adapter     String
+  enabled     Boolean  @default(true)
+  createdBy   String   @map("created_by")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  health      String   @default("unchecked")
+  checkedAt   DateTime? @map("checked_at") @db.Timestamptz(3)
+  operations  WorkbenchConnectionOperation[]
+
+  @@unique([workspaceId, catalogId, revision], map: "workbench_connections_workspace_id_catalog_id_revision_key")
+  @@unique([workspaceId, id], map: "workbench_connections_workspace_id_id_key")
+  @@map("workbench_connections")
+}
+
+model WorkbenchConnectionOperation {
+  id           String @id
+  workspaceId  String @map("workspace_id")
+  connectionId String @map("connection_id")
+  actorId      String @map("actor_id")
+  operationId  String @map("operation_id")
+  kind         String
+  inputHash    String @map("input_hash")
+  status       String
+  resultText   String? @map("result_text")
+  inboxText    String? @map("inbox_text")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt   DateTime? @map("finished_at") @db.Timestamptz(3)
+  connection   WorkbenchConnection @relation(fields: [workspaceId, connectionId], references: [workspaceId, id], onDelete: Cascade, onUpdate: NoAction, map: "workbench_connection_operations_workspace_id_connection_id_fkey")
+
+  @@unique([workspaceId, operationId], map: "workbench_connection_operations_workspace_id_operation_id_key")
+  @@index([workspaceId, createdAt(sort: Desc)], map: "wbc_operations_recent")
+  // The migration also indexes inbox rows with a PostgreSQL partial index.
+  @@map("workbench_connection_operations")
+}
+
+model WorkbenchEvaluationSuite {
+  workspaceId String @map("workspace_id")
+  id String
+  revision Int @default(1)
+  definition Json
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+  runs WorkbenchEvaluationRun[]
+
+  @@id([workspaceId, id])
+  @@map("workbench_evaluation_suites")
+}
+
+model WorkbenchEvaluationRun {
+  id String @id
+  workspaceId String @map("workspace_id")
+  suiteId String @map("suite_id")
+  revision Int
+  actorId String @map("actor_id")
+  requestKey String @map("request_key")
+  snapshot Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  suite WorkbenchEvaluationSuite @relation(fields: [workspaceId, suiteId], references: [workspaceId, id], onDelete: NoAction, onUpdate: NoAction)
+  cells WorkbenchEvaluationCell[]
+
+  @@unique([workspaceId, actorId, requestKey])
+  @@index([workspaceId, suiteId, createdAt], map: "wb_eval_run_history_idx")
+  @@map("workbench_evaluation_runs")
+}
+
+model WorkbenchEvaluationCell {
+  runId String @map("run_id")
+  ordinal Int
+  state String @default("queued")
+  attempts Int @default(0)
+  lease String?
+  availableAt DateTime @default(now()) @map("available_at") @db.Timestamptz(3)
+  output String?
+  checks Json?
+  score Int?
+  failure String?
+  finishedAt DateTime? @map("finished_at") @db.Timestamptz(3)
+  run WorkbenchEvaluationRun @relation(fields: [runId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([runId, ordinal])
+  @@index([state, availableAt], map: "wb_eval_cell_ready_idx")
+  @@map("workbench_evaluation_cells")
+}
+
+model WorkbenchFlow {
+  workspaceId String @map("workspace_id")
+  id String
+  name String
+  nodes Json
+  revision Int @default(1)
+  latestVersion Int @default(0) @map("latest_version")
+  updatedAt DateTime @default(now()) @db.Timestamptz(3) @map("updated_at")
+  versions WorkbenchFlowVersion[]
+  @@id([workspaceId, id])
+  @@map("workbench_flows")
+}
+
+model WorkbenchFlowVersion {
+  workspaceId String @map("workspace_id")
+  flowId String @map("flow_id")
+  version Int
+  name String
+  nodes Json
+  publishedBy String @map("published_by")
+  publishedAt DateTime @default(now()) @db.Timestamptz(3) @map("published_at")
+  flow WorkbenchFlow @relation(fields: [workspaceId, flowId], references: [workspaceId, id], onDelete: Restrict, onUpdate: Cascade)
+  runs WorkbenchFlowRun[]
+  @@id([workspaceId, flowId, version])
+  @@map("workbench_flow_versions")
+}
+
+model WorkbenchFlowRun {
+  workspaceId String @map("workspace_id")
+  id String
+  actorId String @map("actor_id")
+  flowId String @map("flow_id")
+  version Int
+  input String
+  idempotencyKey String @map("idempotency_key")
+  rerunOf String? @map("rerun_of")
+  status String
+  progress Json
+  output String?
+  claimId String? @map("claim_id")
+  readyAt DateTime @default(now()) @db.Timestamptz(3) @map("ready_at")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt DateTime @default(now()) @db.Timestamptz(3) @map("updated_at")
+  release WorkbenchFlowVersion @relation(fields: [workspaceId, flowId, version], references: [workspaceId, flowId, version], onDelete: Restrict, onUpdate: Cascade)
+  events WorkbenchFlowEvent[]
+  @@id([workspaceId, id])
+  @@unique([workspaceId, actorId, idempotencyKey])
+  @@index([status, readyAt, createdAt], map: "workbench_flow_runs_queue")
+  @@index([workspaceId, createdAt, id], map: "workbench_flow_runs_history")
+  @@map("workbench_flow_runs")
+}
+
+model WorkbenchFlowEvent {
+  id BigInt @id @default(autoincrement())
+  workspaceId String @map("workspace_id")
+  runId String @map("run_id")
+  nodeId String? @map("node_id")
+  status String
+  actorId String @map("actor_id")
+  detail String
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  run WorkbenchFlowRun @relation(fields: [workspaceId, runId], references: [workspaceId, id], onDelete: Cascade, onUpdate: Cascade)
+  @@index([workspaceId, runId, id], map: "workbench_flow_events_run")
+  @@map("workbench_flow_events")
+}
+
+model WorkbenchWorkerHealth {
+  lane      String   @id
+  checkedAt DateTime @default(now()) @map("checked_at") @db.Timestamptz(3)
+
+  @@map("workbench_worker_health")
+}
+
+model WorkbenchLibraryItem {
+  workspaceId      String @map("workspace_id")
+  id               String
+  kind             String
+  filename         String?
+  latestVersion    Int @default(1) @map("latest_version")
+  publishedVersion Int? @map("published_version")
+  versions         WorkbenchLibraryVersion[]
+
+  @@id([workspaceId, id])
+  @@map("workbench_library_items")
+}
+
+model WorkbenchLibraryVersion {
+  workspaceId String @map("workspace_id")
+  itemId      String @map("item_id")
+  version     Int
+  title       String
+  body        String
+  author      String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  item        WorkbenchLibraryItem @relation(fields: [workspaceId, itemId], references: [workspaceId, id], onDelete: Cascade, onUpdate: Restrict)
+  decisions   WorkbenchLibraryDecision[]
+
+  @@id([workspaceId, itemId, version])
+  @@map("workbench_library_versions")
+}
+
+model WorkbenchLibraryDecision {
+  workspaceId String @map("workspace_id")
+  itemId      String @map("item_id")
+  version     Int
+  action      String
+  actor       String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  revision    WorkbenchLibraryVersion @relation(fields: [workspaceId, itemId, version], references: [workspaceId, itemId, version], onDelete: Cascade, onUpdate: Restrict)
+
+  @@id([workspaceId, itemId, version, action])
+  @@map("workbench_library_decisions")
+}
+
+model WorkbenchProjectSnapshot {
+  projectId String @map("project_id")
+  id String
+  creatorId String @map("creator_id")
+  recipientId String @map("recipient_id")
+  itemId String @map("item_id")
+  version Int
+  bodySha256 String @map("body_sha256")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  expiresAt DateTime @db.Timestamptz(3) @map("expires_at")
+  revokedAt DateTime? @db.Timestamptz(3) @map("revoked_at")
+  @@id([projectId, id])
+  @@index([projectId, creatorId, createdAt], map: "workbench_project_snapshots_creator")
+  @@index([projectId, recipientId, createdAt], map: "workbench_project_snapshots_recipient")
+  @@map("workbench_project_snapshots")
+}

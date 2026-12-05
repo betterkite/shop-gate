@@ -12,6 +12,7 @@ import { createQuotaService } from '@/lib/quota/service';
 import { getProjectLlmConfig } from '@/lib/config/llm';
 import { biAgentTokenReservationKey, settleAgentRunUsage } from '@/lib/services/pi-agent-usage-settlement';
 import { authorizeBiAgentRun } from './requests';
+import { connectBiAgentReads } from './read-mcp';
 import { createBiAgentTools, type BiAgentToolDependencies } from './tools';
 import { assertBiAgentResultFence } from './results';
 import { operatingMethodPrompt } from './operating-methods';
@@ -75,6 +76,7 @@ export async function executeBiAgentRun(input: { runId: string; expectedVersion:
     fencingToken: run.fencingToken, workspaceFencingToken: run.workspaceFencingToken };
   const quota = createQuotaService(client);
   let reservationId: string | undefined, nextRenewal = 0;
+  let reads: Awaited<ReturnType<typeof connectBiAgentReads>> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined, checking: Promise<void> | undefined;
   const guard = async () => {
     signal.throwIfAborted(); input.assertCapacity();
@@ -106,7 +108,8 @@ export async function executeBiAgentRun(input: { runId: string; expectedVersion:
       await guard();
       yield* base.complete(request);
     } };
-    const engine = new PiAgentRunEngine({ provider, model: config.model, tools: createBiAgentTools(fence, dependencies),
+    reads = await connectBiAgentReads(run.id, createBiAgentTools(fence, dependencies));
+    const engine = new PiAgentRunEngine({ provider, model: config.model, tools: reads.tools,
       contextManager: new PiAgentContextManager({ contextWindowTokens: 128_000,
         reservedOutputTokens: BI_AGENT_BUDGET.perTurnOutput,
         // Keep room for parallel tool receipts; cumulative input is metered separately below.
@@ -134,7 +137,7 @@ export async function executeBiAgentRun(input: { runId: string; expectedVersion:
         await session.interrupt({ code: signal.aborted ? 'BI_AGENT_EXECUTION_REVOKED' : 'BI_AGENT_EXECUTION_INTERRUPTED' });
       }
     } finally {
-      await session.close();
+      try { await reads?.close(); } finally { await session.close(); }
       // Also retries callbacks that failed after the terminal commit. The
       // maintenance worker settles after a crash or lost run fence.
       const current = await client.agentRun.findUnique({ where: { id: run.id } });

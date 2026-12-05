@@ -10,6 +10,7 @@ import { PrismaAgentRuntimeRepository } from './prisma-repository';
 
 const databaseUrl = process.env.PI_AGENT_TEST_DATABASE_URL?.trim();
 const migration = '20261107000100_agent_execution_scopes';
+const lastBiMigration = '20261120000100_bi_agent_selection';
 
 describe.skipIf(!databaseUrl)('BI execution scope migration (real PostgreSQL)', () => {
   it('upgrades populated legacy state without changing prior facts, events, keys or fences', async () => {
@@ -86,7 +87,7 @@ describe.skipIf(!databaseUrl)('BI execution scope migration (real PostgreSQL)', 
         VALUES ('legacy-pool', 1, 'held', $1::uuid, 'legacy-owner', NOW() + INTERVAL '10 minutes', 8, 9, NOW())`, jobId);
       const before = await priorFacts();
       expect(Object.keys(before).length).toBeGreaterThan(50);
-      for (const next of (await readdir(path.join(process.cwd(), 'prisma/migrations'))).filter((name) => name >= migration)) {
+      for (const next of (await readdir(path.join(process.cwd(), 'prisma/migrations'))).filter((name) => name >= migration && name <= lastBiMigration)) {
         await cp(path.join(process.cwd(), 'prisma/migrations', next),
           path.join(prismaDirectory, 'migrations', next), { recursive: true });
       }

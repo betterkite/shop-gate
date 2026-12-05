@@ -74,6 +74,8 @@ function decoded(value: string | undefined): string | null {
 export function projectIdFromPath(pathname: string): string | null {
   const apiMatch = pathname.match(/^\/api\/(?:assets|chat|env|projects|repo|ws)\/([^/]+)/);
   if (apiMatch) return decoded(apiMatch[1]);
+  // The static workbench chat has its own workspace and per-author guards.
+  if (pathname === '/workbench/chat' || pathname === '/workbench/chat/') return null;
   const chatPageMatch = pathname.match(/^\/([^/]+)\/chat(?:\/|$)/);
   return decoded(chatPageMatch?.[1]);
 }

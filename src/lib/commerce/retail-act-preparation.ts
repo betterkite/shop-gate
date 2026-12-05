@@ -202,7 +202,7 @@ export async function prepareRetailActGeneration(
           queryRewriteQuotaReservationId =
             queryRewriteQuota.reservation?.id ?? null;
         }
-        const runPlan = await writeInitialRunPlan({
+        let runPlan = await writeInitialRunPlan({
           projectId: project_id,
           projectPath,
           instruction: planningInstruction,
@@ -214,7 +214,7 @@ export async function prepareRetailActGeneration(
           llmModel: selectedModel,
           datasetId,
         });
-        const answerOnlyIntent = runPlan.queryRewrite?.outputIntent === "answer";
+
 
         const queryRewriteUsage = runPlan.queryRewrite?.execution.llm.usage;
         if (quotaActorUserId && queryRewriteQuotaReservationId) {
@@ -577,6 +577,8 @@ export async function prepareRetailActGeneration(
           projectPath,
           plan: runPlan,
         });
+        if (prefetch.fallbackPlan) runPlan = prefetch.fallbackPlan;
+        const answerOnlyIntent = runPlan.queryRewrite?.outputIntent === "answer";
         if (quotaActorUserId && !prefetch.skipped) {
           const dataUnits = Math.max(1, prefetch.rawFiles?.length ?? 0);
           await recordQuotaUsage({

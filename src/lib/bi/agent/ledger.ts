@@ -1,7 +1,17 @@
+import { hashPiAgentProvenance } from '@/lib/services/pi-agent-provenance';
+import { reportSettings } from '../report-config';
 import { metricCatalogSchema } from './metric-contracts';
 import { signBiServiceClaims } from '../job-signatures';
 import { recheckBiAgentSession, type BiAgentAuthority } from './authorization';
-import { BiAgentProblem, biAgentPageScopeSchema, type BiAgentPageScope } from './contracts';
+import { BiAgentProblem, biAgentFiltersSchema, biAgentPageScopeSchema, type BiAgentPageScope } from './contracts';
+
+const ledgerFilters = biAgentFiltersSchema.extend({ refund_search: biAgentFiltersSchema.shape.refund_search.default('') });
+
+// The cost service returns four decimal places. Keep all comparisons exact.
+function normalizedUnitCost(value: string) {
+  const [whole, fraction = ''] = value.split('.');
+  return whole + '.' + fraction.padEnd(4, '0');
+}
 
 /** Server-only, fixed-purpose ledger calls; no model-provided URL or identity. */
 export async function readBiAgentLedger(authority: BiAgentAuthority, datasetId: string,
@@ -50,21 +60,36 @@ export async function readBiAgentLedger(authority: BiAgentAuthority, datasetId: 
       || data.dataset_id !== datasetId || data.version !== version || data.accounting_revision !== version) {
     throw new Error('BI query returned a different scope or version.');
   }
+  const applied = ledgerFilters.strict().safeParse(data.applied_filters);
+  const expected = ledgerFilters.parse(query);
+  if (!applied.success || hashPiAgentProvenance(applied.data) !== hashPiAgentProvenance(expected)
+      || data.range?.refund_basis !== (query.refund_basis ?? 'payment')
+      || (query.start !== undefined && data.range.start !== query.start)
+      || (query.end !== undefined && data.range.end !== query.end)) {
+    throw new BiAgentProblem('BI_AGENT_CONFLICT', 409, '这次取回的数据与所选筛选条件或日期不一致，请刷新后重新提问。');
+  }
+  if (isReport) {
+    const settings = reportSettings.parse(report);
+    if (data.report_type !== settings.report_type || data.report_search !== settings.search) {
+      throw new BiAgentProblem('BI_AGENT_CONFLICT', 409, '这次取回的报表与所选报表或搜索词不一致，请重新提问。');
+    }
+  }
   const after = await recheckBiAgentSession(authority.sessionId, authority.workspaceId, 'run');
   if (after.actorId !== authority.actorId) throw new Error('BI identity changed.');
   signal?.throwIfAborted();
   if (simulation) {
-    if (data.sku_id !== sku || !data.before || !data.after || !Array.isArray(query.metrics)) throw new Error('成本试算范围不一致。');
+    if (data.sku_id !== sku || typeof unitCost !== 'string' || typeof data.unit_cost_cny !== 'string'
+        || data.unit_cost_cny !== normalizedUnitCost(unitCost) || !data.before || !data.after || !Array.isArray(query.metrics)) throw new Error('成本试算范围不一致。');
     const wanted = query.metrics as string[];
     const measures = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values).filter(([k]) => wanted.includes(k)));
     return { workspace_id: data.workspace_id, dataset_id: data.dataset_id, version: data.version,
       accounting_revision: data.accounting_revision, algorithm_version: data.algorithm_version, data_cutoff: data.data_cutoff,
-      range: data.range, summary:{metrics:measures(data.before),quality:{}}, total:2, page:1, page_size:100,
+      filters_verified: true, range: data.range, summary:{metrics:measures(data.before),quality:{}}, total:2, page:1, page_size:100,
       notes:['合计列展示原账本；试算行是假设成本下的结果。比较行不能相加。'],
       rows:[{key:'original',name:'原账本',metrics:measures(data.before),quality:{}},
         {key:'scenario',name:'试算（每'+data.unit+' '+data.unit_cost_cny+' 元）',metrics:measures(data.after),quality:{}}] };
   }
-  return data;
+  return { ...data, filters_verified: true };
 }
 
 /** Resolve relative/default dates once, using the same authorized ledger as BI. */

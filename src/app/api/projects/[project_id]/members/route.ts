@@ -64,6 +64,10 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     if (!user || user.banned) {
       return NextResponse.json({ success: false, error: 'USER_NOT_AVAILABLE' }, { status: 404 });
     }
+    const project = await prisma.project.findUnique({ where: { id: project_id }, select: { ownerId: true } });
+    if (project?.ownerId === user.id) {
+      return NextResponse.json({ success: false, error: 'PROJECT_OWNER_PROTECTED' }, { status: 409 });
+    }
     const membership = await prisma.projectMembership.upsert({
       where: { projectId_userId: { projectId: project_id, userId: user.id } },
       create: { projectId: project_id, userId: user.id, role: input.role },

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import releaseQuestions from '../../../../config/evals/task-e2e-retail-v1.json';
 
 import {
+  type RetailQueryLlmSemantics,
   normalizeRetailQuery,
   normalizeRetailEntityTarget,
   rankRetailEntityCandidates,
@@ -360,5 +361,25 @@ describe('retail query normalization', () => {
     expect(normalizeRetailQuery('  分析  item:1000329  ')).toBe('分析 item:1000329');
     expect(stripConversationalEntityReferenceSuffix('这个商品')).toBe('');
     expect(stripConversationalEntityReferenceSuffix('家居类目')).toBe('家居');
+  });
+});
+
+describe('business question delivery', () => {
+  const question = '对比全库各类目和商品的成交额贡献及集中度，生成看板';
+  const options = (outputIntent: 'dashboard' | 'answer', displayNeeds: NonNullable<RetailQueryLlmSemantics['displayNeeds']>) => ({
+    requestedCapabilityId: 'catalog_structure', semanticRewriter: async () => ({ ok: true as const,
+      data: { timeRange: null, confidence: 0.95, targetCandidates: [], analysisFocusId: 'catalog' as const, outputIntent,
+        displayNeeds, answerOnlyEvidence: null, broadUniverse: true, broadUniverseEvidence: '全库' },
+      provider: 'test', model: 'test' }),
+  });
+  it('answers when the category page covers only one of two requested grains', async () => {
+    const result = await rewriteRetailQuery(question, options('dashboard', ['category_concentration', 'product_sales_contribution']));
+    expect(result).toMatchObject({ status: 'ready', outputIntent: 'answer', delivery: { missing: ['product_sales_contribution'] } });
+  });
+  it('keeps ordinary questions in chat and accepts dashboards covering all requested views', async () => {
+    const brief = await rewriteRetailQuery('全库成交额最高的是哪个类目？', options('answer', ['category_sales']));
+    expect(brief).toMatchObject({ status: 'ready', outputIntent: 'answer' });
+    const board = await rewriteRetailQuery('全库类目成交额和转化率生成看板', options('dashboard', ['category_sales', 'category_conversion']));
+    expect(board).toMatchObject({ status: 'ready', outputIntent: 'dashboard', delivery: { missing: [] } });
   });
 });

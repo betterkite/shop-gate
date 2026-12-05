@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { ArrowUpRight, BarChart3, Boxes, Coins, Database, FileSpreadsheet, History, MessagesSquare, PackageSearch, ReceiptText, Store, Undo2 } from 'lucide-react';
+import { ArrowUpRight, Bot, BarChart3, Boxes, Coins, Database, FileSpreadsheet, History, MessagesSquare, PackageSearch, ReceiptText, Store, Undo2 } from 'lucide-react';
 import { AuthUserMenu } from '@/components/auth/AuthUserMenu';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { BUSINESS_SECTIONS, type BusinessSection } from '@/lib/bi/sections';
@@ -21,7 +21,8 @@ export default function HomePage() {
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div><h1 className="text-3xl font-semibold tracking-tight md:text-4xl">经营工作台</h1>
           <p className="mt-3 text-muted-foreground">选择分析范围，可在每个经营页面向助手提问并核对数据来源。</p></div>
-        <Link href="/bi/data" className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 font-medium text-primary-foreground"><Database size={17} />导入与管理数据</Link>
+        <div className="flex flex-wrap gap-2"><Link href="/workbench" className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 font-medium hover:bg-muted"><Bot size={17} />进入 Agent 工作台</Link>
+        <Link href="/bi/data" className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 font-medium text-primary-foreground"><Database size={17} />导入与管理数据</Link></div>
       </div>
       <nav aria-label="经营分析模块" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {sections.map(([id, Icon]) => <Link key={id} href={'/bi/' + id} prefetch={false}

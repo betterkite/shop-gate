@@ -12,6 +12,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const os = require('os');
 const { promisify } = require('util');
+const { compilerNodeOptions } = require('../shared/build-memory');
 const { buildStableCss } = require('./build-stable-css');
 const { withNextArtifactLock } = require('../shared/next-artifact-lock');
 
@@ -119,6 +120,7 @@ async function runNextBuild(args, { standalone } = {}) {
         shell: isWindows,
         env: {
           ...process.env,
+          NODE_OPTIONS: compilerNodeOptions(process.env.NODE_OPTIONS),
           SHOPGATE_STANDALONE_BUILD: standalone ? '1' : '0',
           SHOPGATE_SKIP_ROUTE_TRACING:
             process.env.SHOPGATE_SKIP_ROUTE_TRACING || (standalone ? '0' : '1'),

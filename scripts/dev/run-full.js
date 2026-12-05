@@ -163,18 +163,33 @@ function startGenerationWorkerIfNeeded() {
   return { child, managed: true };
 }
 
+function startWorkbenchWorkerIfNeeded() {
+  if (!process.env.DATABASE_URL || !envFlag('SHOPGATE_DEV_MANAGE_WORKBENCH_WORKER', true)) {
+    return { child: null, managed: false };
+  }
+  const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/workers/workbench-worker.ts'], {
+    cwd: rootDir, stdio: 'inherit', detached: !isWindows, env: process.env,
+  });
+  child.once('error', () => console.error('Failed to start Agent workbench worker.'));
+  return { child, managed: true };
+}
+
 async function main() {
   const { preferredPort, passthrough } = parseCliArgs(process.argv.slice(2));
   const commerce = await startCommerceApiIfNeeded();
   let web;
   let worker = { child: null, managed: false };
 
+  let workbench = { child: null, managed: false };
+
   try {
     web = await startWebDevServer({ preferredPort, passthrough, stdio: 'inherit' });
     worker = startGenerationWorkerIfNeeded();
+    workbench = startWorkbenchWorkerIfNeeded();
   } catch (error) {
     if (commerce.managed) stopChild(commerce.child);
     if (worker.managed) stopChild(worker.child);
+    if (workbench.managed) stopChild(workbench.child);
     throw error;
   }
 
@@ -185,6 +200,7 @@ async function main() {
     stopChild(web.child);
     if (commerce.managed) stopChild(commerce.child);
     if (worker.managed) stopChild(worker.child);
+    if (workbench.managed) stopChild(workbench.child);
     setTimeout(() => process.exit(exitCode), 250).unref();
   };
 
@@ -200,6 +216,11 @@ async function main() {
         console.error(`❌ commerce-data exited unexpectedly (code ${code ?? 'unknown'})`);
         shutdown(typeof code === 'number' && code !== 0 ? code : 1);
       }
+    });
+  }
+  if (workbench.managed) {
+    workbench.child.on('exit', (code) => {
+      if (!shuttingDown) shutdown(code || 1);
     });
   }
   if (worker.managed) {

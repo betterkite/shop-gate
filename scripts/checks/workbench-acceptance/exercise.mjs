@@ -82,7 +82,6 @@ try {
     await page.getByRole('region', { name: '项目成员' }).getByText(new RegExp(viewer.name)).waitFor();
     return { method: 'PUT', status: response.status(), role: member.role, userId: viewer.id };
   });
-  await stage('appStudio', () => exerciseAppStudio(page, f.origin, ws, root));
   const bound = await stage('bindConnectors', async () => {
     await page.goto(url('connections'));
     const bind = async name => {
@@ -309,6 +308,7 @@ try {
 
   });
   await stage('marketplaceReport', () => exerciseMarketplace(page, f.origin, ws, root));
+  await stage('appStudio', () => exerciseAppStudio(page, f.origin, ws, root));
   let navigationError;
   await stage('workspaceSettingsAndNodeHistory', async () => {
     await page.goto(url('flows', { run_id: run.id }));

@@ -4,6 +4,11 @@ import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
   Activity,
+  Inbox,
+  Image as ImageIcon,
+  PanelsTopLeft,
+  Radio,
+  LibraryBig,
   ClipboardCheck,
   FolderOpen,
   MessagesSquare,
@@ -24,15 +29,26 @@ import { workbenchHref, workbenchSections } from '@/lib/workbench/navigation';
 
 const icons = {
   '/workbench': Layers3,
+  '/workbench/inbox': Inbox,
+  '/workbench/images': ImageIcon,
+  '/workbench/studio': PanelsTopLeft,
+  '/workbench/channels': Radio,
+  '/workbench/knowledge-sync': LibraryBig,
   '/workbench/chat': MessagesSquare,
   '/workbench/flows': Workflow,
   '/workbench/projects': FolderOpen,
   '/workbench/boards': ChartNoAxesCombined,
+  '/workbench/marketplace': ChartNoAxesCombined,
   '/workbench/agents': Bot,
   '/workbench/automation': CalendarClock,
+  '/workbench/hooks': Workflow,
+  '/workbench/model-connections': Bot,
+  '/workbench/environments': Blocks,
+  '/workbench/files': FolderOpen,
   '/workbench/connections': Blocks,
   '/workbench/library': BookOpen,
   '/workbench/evaluations': ClipboardCheck,
+  '/workbench/governance': ClipboardCheck,
   '/workbench/activity': Activity,
 };
 export function WorkbenchShell({ children }: { children: ReactNode }) {

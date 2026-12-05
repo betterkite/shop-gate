@@ -25,6 +25,7 @@ export type VersionInfo = Pick<LibraryEntry, 'title' | 'version' | 'versionLabel
   publishedAt: string | null;
 };
 export type LibraryDetail = LibraryEntry & {
+  packageSha256?: string;
   source: string;
   filename: string | null;
   versions: VersionInfo[];

@@ -24,6 +24,9 @@ export function FlowMap({ nodes, progress }: { nodes: FlowNode[]; progress?: Nod
   return (
     <section aria-label="流程顺序" className="min-w-0 rounded-xl border bg-muted/30 p-3">
       <h3 className="mb-3 text-sm font-semibold">流程顺序</h3>
+      {groups.some(group => group.length > 1) && <p className="mb-2 text-xs text-muted-foreground">
+        就绪的独立步骤可并行执行。每个步骤将在自己的全部依赖完成后接收结果。
+      </p>}
       <div className="flex max-w-full gap-2 overflow-x-auto pb-2">
         {groups.map((group, i) => (
           <div className="flex shrink-0 items-center gap-2" key={group[0].id}>

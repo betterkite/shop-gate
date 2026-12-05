@@ -120,6 +120,12 @@ export function workbenchError(error: unknown): Response {
     status = 422;
     message = '输入内容无效，请核对后重新提交。';
   } else if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    const code = error.meta?.code;
+    if (code === 'SG101' || code === 'SG102' || code === 'SG103') {
+      status = 409;
+      message = code === 'SG101' ? '当前空间剩余的本月文本预算不足以运行这次任务。' :
+        code === 'SG102' ? '当前空间剩余的本月图片预算不足以确认这个方案。' : '当前空间的文件存储额度不足。';
+    }
     if (error.code === 'P2002' || error.code === 'P2034') {
       status = 409;
       message = '内容已变化，请刷新后重试。';

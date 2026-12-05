@@ -84,6 +84,16 @@
       "doneWhen": ["所有可解析输入都有标准零售实体，无法解析项有明确原因。"],
       "resources": []
     },
+    "commerce-product-images": {
+      "priority": 121,
+      "phases": ["workspace-generation"],
+      "requiresTools": ["prepare_product_image"],
+      "objective": "为明确的商品出图请求准备可核对的方案。",
+      "invariants": ["出图方案须由用户确认。"],
+      "workflow": ["核对素材与保留项，返回工具生成的确认链接。"],
+      "doneWhen": ["已有可核对方案或已说明缺失材料。"],
+      "resources": []
+    },
     "image-extraction": {
       "priority": 120,
       "phases": ["data-preparation", "workspace-generation", "validation-repair"],

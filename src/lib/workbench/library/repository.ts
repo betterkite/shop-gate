@@ -17,6 +17,8 @@ const decisionJoins = Prisma.sql`
     ON (p.workspace_id,p.item_id,p.version) = (v.workspace_id,v.item_id,v.version) AND p.action = 'publish'`;
 const statusColumn = Prisma.sql`CASE WHEN p.actor IS NOT NULL THEN 'published'
   WHEN r.actor IS NOT NULL THEN 'reviewed' ELSE 'draft' END AS status`;
+const effectiveKind = Prisma.sql`CASE WHEN i.id LIKE 'shared-skill-%' THEN 'skill' ELSE i.kind END`;
+
 export type Ranked = LibraryEntry & { score: number; timestamp: number };
 
 export async function searchAuthored(
@@ -28,7 +30,7 @@ export async function searchAuthored(
   kind?: LibraryKind,
   version?: number,
 ): Promise<Ranked[]> {
-  if (kind === 'method' || kind === 'skill') return [];
+  if (kind === 'method') return [];
   const tokens = terms.length
     ? Prisma.sql`ARRAY[${Prisma.join(terms)}]::text[]`
     : Prisma.sql`ARRAY[]::text[]`;
@@ -36,7 +38,7 @@ export async function searchAuthored(
     version ?? (editing ? Prisma.sql`i.latest_version` : Prisma.sql`i.published_version`);
   type Row = Omit<Ranked, 'versionLabel' | 'timestamp'> & { created_at: Date };
   const rows = await prisma.$queryRaw<Row[]>`
-    SELECT i.id, i.kind, v.title, v.version, v.created_at, ${statusColumn}, hit.score,
+    SELECT i.id, ${effectiveKind} AS kind, v.title, v.version, v.created_at, ${statusColumn}, hit.score,
       substring(v.body FROM greatest(1, coalesce(hit.pos,1) - 48) FOR ${SNIPPET_LENGTH}::int) AS text
     FROM workbench_library_items i
     JOIN workbench_library_versions v ON (v.workspace_id,v.item_id) = (i.workspace_id,i.id)
@@ -48,7 +50,7 @@ export async function searchAuthored(
         min(nullif(strpos(lower(v.body),word),0)) AS pos
       FROM unnest(${tokens}) AS word
     ) hit
-    WHERE i.workspace_id = ${workspaceId} ${kind ? Prisma.sql`AND i.kind = ${kind}` : Prisma.empty}
+    WHERE i.workspace_id = ${workspaceId} ${kind ? Prisma.sql`AND ${effectiveKind} = ${kind}` : Prisma.empty}
       ${editing ? Prisma.empty : Prisma.sql`AND p.actor IS NOT NULL`}
       ${terms.length ? Prisma.sql`AND hit.score > 0` : Prisma.empty}
     ORDER BY hit.score DESC, v.created_at DESC, i.id COLLATE "C" LIMIT ${limit} OFFSET ${offset}`;
@@ -90,18 +92,28 @@ export async function authoredDetail(
       const selected = version === undefined ? history[0] : history.find((row) => row.version === version);
       if (!selected) throw missing();
       const [item] = await tx.$queryRaw<
-        { kind: 'note' | 'document'; filename: string | null; text: string }[]
+        { kind: 'note' | 'document' | 'skill'; filename: string | null; text: string }[]
       >`
-      SELECT i.kind, i.filename, v.body AS text FROM workbench_library_items i
+      SELECT ${effectiveKind} AS kind, i.filename, v.body AS text FROM workbench_library_items i
       JOIN workbench_library_versions v ON (v.workspace_id,v.item_id) = (i.workspace_id,i.id)
       WHERE i.workspace_id = ${workspaceId} AND i.id = ${id} AND v.version = ${selected.version}`;
+      const [origin] = id.startsWith('shared-skill-')
+        ? await tx.$queryRaw<{ workspace: string; version: string; digest: string }[]>`
+            SELECT s.origin_workspace AS workspace, s.version_label AS version, s.sha256 AS digest
+            FROM workbench_skill_imports i JOIN workbench_skill_shares s
+              ON s.target_workspace = i.workspace_id AND s.id = i.share_id
+            WHERE i.workspace_id = ${workspaceId} AND i.item_id = ${id}`
+        : [];
       return {
         id,
         ...item,
+        ...(origin && { packageSha256: origin.digest }),
         title: selected.title,
         version: selected.version,
         versionLabel: String(selected.version),
-        source: item.filename || '工作区笔记',
+        source: origin
+          ? `工作区 ${origin.workspace} · v${origin.version} · SHA-256 ${origin.digest}`
+          : item.filename || '工作区笔记',
         status: selected.status,
         versions: history.map((r) => ({
           title: r.title,
@@ -158,6 +170,8 @@ export async function changeAsset(
   if (/^(skill|method)-/.test(id)) throw new LibraryError(403, '产品内置资料为只读。');
   const version = positiveVersion(input.version);
   const action = input.action;
+  if (id.startsWith('shared-skill-') && action === 'revise')
+    throw new LibraryError(403, '已导入的技能版本为只读快照。');
   if (action !== 'revise' && action !== 'review' && action !== 'publish')
     throw new LibraryError(400, '未知版本操作。');
   const draft = action === 'revise' ? content(input.title, input.text) : null;

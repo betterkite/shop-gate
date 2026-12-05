@@ -69,6 +69,8 @@ describe('agent studio API entry points', () => {
     expect(executeAgentRelease).not.toHaveBeenCalled();
     expect((await test(request({ mode: 'run', ...input }), release)).ok).toBe(false);
     expect((await test(request({ mode: 'run', operationId: 'op', ...input, context: '甲'.repeat(limits.context + 1) }), release)).ok).toBe(false);
+    expect((await test(request({ mode: 'run', operationId: 'op', ...input, skillTrial: { runId:'other',ordinal:1 } }), release)).ok).toBe(false);
+    expect(executeAgentRelease).not.toHaveBeenCalled();
     vi.mocked(executeAgentRelease).mockResolvedValue({ text: '已核对' });
     expect(await (await test(request({ mode: 'run', operationId: 'op', ...input }), release)).json()).toEqual({ workspace_id: 'team', text: '已核对' });
     expect(executeAgentRelease).toHaveBeenCalledWith(expect.objectContaining({ ...input, actorId: scope.actorId, workspaceId: 'team',

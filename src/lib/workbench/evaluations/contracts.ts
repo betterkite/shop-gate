@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { SkillCandidate } from '@/lib/workbench/library/skill-loading/contracts';
 import { identifier, versionNumber, type ReleaseOption } from '@/lib/workbench/agents/contracts';
 
 export const budget = { cases: 8, checks: 4, instruction: 1200, context: 2800, expected: 250, activeRuns: 3, attempts: 3 } as const;
@@ -15,16 +16,31 @@ export const suiteSchema = z.strictObject({
   name: required(80), agentId: identifier, baselineVersion: versionNumber, cases: z.array(caseSchema).min(1).max(budget.cases),
 });
 export const runSchema = z.strictObject({
-  revision: versionNumber, candidateVersion: versionNumber.nullable(), requestKey: z.uuid(),
+  revision: versionNumber, candidateVersion: versionNumber.nullable(), requestKey: z.uuid(), skillCandidateId: z.uuid().optional(),
 });
 export type SuiteDefinition = z.infer<typeof suiteSchema>;
 export type Sample = z.infer<typeof caseSchema>;
+export type ChatTurnChoice = { id: string; title: string; seq: number; question: string };
+export type ImportedTurn = { sample: Sample; release: ReleaseOption; clipped: boolean };
+export type EvaluationCall = {
+  model: string;
+  reportedModel?: string;
+  stage: 'planning' | 'execution' | 'acceptance';
+  turn: number;
+  attempt: number;
+  usageSource?: 'provider' | 'estimated' | 'cache_estimated' | 'mixed';
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+};
 export type RunInput = z.infer<typeof runSchema>;
 export type Suite = { id: string; revision: number; definition: SuiteDefinition };
 export type SuiteSummary = { id: string; revision: number; name: string; caseCount: number };
-export type Snapshot = { scorer: 'literal-v1'; suite: SuiteDefinition; releases: ReleaseOption[]; maxModelTurns: number };
+export type Snapshot = { skillTrial?: SkillCandidate; scorer: 'literal-v1'; suite: SuiteDefinition; releases: ReleaseOption[]; maxModelTurns: number };
 export type Run = { id: string; suiteId: string; revision: number; createdAt: Date; snapshot: Snapshot };
 export type Cell = {
+  calls?: EvaluationCall[];
+  recordedTokens?: number | null;
   ordinal: number; state: 'queued' | 'running' | 'scored' | 'error'; output: string | null;
   checks: boolean[] | null; score: number | null; failure: string | null;
 };

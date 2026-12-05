@@ -5,6 +5,8 @@ import { getAuthSession } from '@/lib/auth/access';
 import { writeAuthAuditEvent } from '@/lib/auth/audit';
 import { authorizeApplicationRequest } from '@/lib/auth/authorization';
 import { getProjectAuthConfig, isPublicAuthPath } from '@/lib/config/auth';
+import { isInboundCallbackRequest } from '@/lib/workbench/inbound/callback-path';
+import { authorizeFlowServiceRequest, flowServiceRoute } from '@/lib/workbench/flows/service-auth';
 import { BI_JOB_AUTH_PATH, verifyJobAuthorizationRequest } from '@/lib/bi/job-signatures';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -50,6 +52,9 @@ export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   if (isPublicBrandAssetPath(pathname)) return NextResponse.next();
 
+  // The native handler authenticates the original encrypted body. Let it consume the stream once.
+  if (isInboundCallbackRequest(pathname, request.method)) return NextResponse.next();
+
   // One exact service endpoint, not a public prefix. Handler rechecks the signature
   // and real persisted session/policy before signing any grant. No cookie bypass.
   if (pathname === BI_JOB_AUTH_PATH) {
@@ -60,6 +65,16 @@ export async function proxy(request: NextRequest) {
     } catch {
       return NextResponse.json({ success: false, error: 'BI_SCOPE_DENIED', message: '经营任务服务授权无效。' },
         { status: 403, headers: { 'Cache-Control': 'no-store, max-age=0' } });
+    }
+  }
+
+  if (flowServiceRoute(pathname)) {
+    try {
+      authorizeFlowServiceRequest(request);
+      return NextResponse.next();
+    } catch {
+      return NextResponse.json({ error: 'FLOW_SERVICE_DENIED', message: '流程服务授权无效。' },
+        { status: 403, headers: { 'Cache-Control': 'no-store' } });
     }
   }
 

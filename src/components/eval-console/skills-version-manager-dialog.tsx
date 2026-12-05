@@ -82,6 +82,7 @@ export function SkillsVersionManagerDialog({
             </div>
             <div className="min-w-0">
               <h2 className="text-xl font-bold tracking-normal text-slate-950 sm:text-2xl">版本管理</h2>
+              <a className="text-sm text-primary underline" href="/workbench/evaluations">在工作台对照候选 Skill 包的模型答复</a>
               <p className="mt-1 text-sm text-muted-foreground">
                 Shop Gate Skills 管理 · Skill: {selectedSkill.id}
               </p>

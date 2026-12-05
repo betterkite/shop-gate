@@ -1,16 +1,39 @@
+import type { AttachmentMaterial } from './file-contracts';
 import { limits } from '@/lib/workbench/agents/contracts';
 
 export const historyPairs = 6;
 type Pair = { question: string; answer: string };
 type Message = { role: 'user' | 'assistant'; content: string };
-const encode = (messages: Message[]) => JSON.stringify({ messages });
 const messagesFor = ({ question, answer }: Pair): Message[] => [
   { role: 'user', content: question },
   { role: 'assistant', content: answer },
 ];
 
+function attachmentContext(materials: AttachmentMaterial[]) {
+  // Divide the serialized budget across chosen files, counting JSON escapes. The
+  // remaining context holds the conversation goal and the newest complete pairs.
+  const perFile = Math.floor(4700 / Math.max(1, materials.length));
+  return materials.map(m => {
+    const meta = { kind: m.kind, id: m.id, name: m.name, mime: m.mime,
+      ...(m.kind === 'reference' && { referenceId: m.id, width: m.width, height: m.height }) };
+    if (m.excerpt === undefined) return meta;
+    const points = [...m.excerpt];
+    let lo = 0, hi = points.length;
+    const available = perFile - JSON.stringify(meta).length - 40;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (JSON.stringify(points.slice(0, mid).join('')).length <= available) lo = mid;
+      else hi = mid - 1;
+    }
+    return { ...meta, excerpt: points.slice(0, lo).join(''), truncated: Boolean(m.clipped || lo < points.length) };
+  });
+}
+
 // Rows arrive newest first. Keep adjacent pairs together and serialize only server-assigned roles.
-export function conversationContext(rows: Pair[]): string {
+export function conversationContext(rows: Pair[], brief?: { goal?: string; acceptance?: string }, materials: AttachmentMaterial[] = []): string {
+  const intent = brief && (brief.goal || brief.acceptance) ? { goal: brief.goal, acceptance: brief.acceptance } : undefined;
+  const attachments = attachmentContext(materials);
+  const encode = (messages: Message[]) => JSON.stringify({ messages, ...(intent && { intent }), ...(attachments.length && { attachments }) });
   let messages: Message[] = [];
   for (const pair of rows.slice(0, historyPairs)) {
     const recent = messagesFor(pair);

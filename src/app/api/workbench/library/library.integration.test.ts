@@ -16,9 +16,15 @@ vi.mock('next/navigation', async (importActual) => ({
 }));
 let db: PrismaClient;
 vi.mock('@/lib/db/client', () => ({
-  get prisma() {
-    return db;
-  },
+  prisma: new Proxy(
+    {},
+    {
+      get(_target, property) {
+        const value = Reflect.get(db, property);
+        return typeof value === 'function' ? value.bind(db) : value;
+      },
+    },
+  ),
 }));
 vi.mock('@/lib/workbench/access', () => ({
   requireWorkbenchAccess: vi.fn(async (headers: Headers, workspaceId: string, mode: string) => {

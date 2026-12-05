@@ -15,6 +15,9 @@ export function RunPanel({ workspaceId, actorId, canRun, run }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notes, setNotes] = useState<Record<string,string>>({});
+  const [historyNode, setHistoryNode] = useState('');
+  const events = historyNode ? run.events.filter(event => event.nodeId === historyNode) : run.events;
+  const running = run.progress.filter(p => p.status === 'running').length;
   const rerunKey = useRef('');
   const terminal = isTerminal(run.status);
   const done = run.progress.filter(p => p.status === 'completed').length;
@@ -41,7 +44,7 @@ export function RunPanel({ workspaceId, actorId, canRun, run }: Props) {
       <div className="space-y-1"><h2 className="text-xl font-semibold">{run.name} <span className={caption}>v{run.version}</span></h2>
         <p className={caption}>{displayTime(run.createdAt)} · 发起人 {run.actorId}</p></div>
       <span className="rounded-full bg-accent px-3 py-1 text-sm font-medium text-accent-foreground">{states[run.status]}</span></div>
-      <div><p className={caption}>节点完成 {done} / {run.nodes.length}</p>
+      <div><p className={caption}>节点完成 {done} / {run.nodes.length}{running > 1 && ` · ${running} 个步骤并行执行中`}</p>
         <progress className="h-2 w-full accent-primary" aria-label="节点完成进度" value={done} max={run.nodes.length} /></div>
       <details open><summary className="cursor-pointer text-sm font-medium">本次任务输入</summary><pre className={material}>{run.input || '（空）'}</pre></details>
       {run.output !== null && <div><h3 className="mb-1 font-medium">最终成果</h3><pre className={material}>{run.output || '（空）'}</pre></div>}
@@ -50,7 +53,9 @@ export function RunPanel({ workspaceId, actorId, canRun, run }: Props) {
           onClick={() => action(terminal ? 'rerun' : 'cancel')}>{terminal ? '按原版本重新运行' : '取消运行'}</button>}
         <Link className={btn} href={href(workspaceId,{ flow_id: run.flowId })}>查看流程</Link>
         {run.rerunOf && <Link className={btn} href={href(workspaceId,{ run_id: run.rerunOf })}>原运行记录</Link>}
-      </div>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </div>
+      {terminal && canRun && <p className={caption}>重新运行会创建新任务，使用原输入重新执行全部步骤。</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </section>
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <section className={card}><h2 className="font-semibold">节点进度</h2>
@@ -82,8 +87,16 @@ export function RunPanel({ workspaceId, actorId, canRun, run }: Props) {
           </article>;
         })}
       </section>
-      <aside className={card}><h2 className="font-semibold">执行历史</h2><ol className="space-y-3">
-        {run.events.map((event,i) => <li key={i} className="border-l-2 pl-3"><p className="text-sm font-medium">
+      <aside className={card}><h2 className="font-semibold">执行历史</h2>
+        <label className="block text-sm">筛选步骤活动
+          <select className={field} value={historyNode} onChange={e => setHistoryNode(e.target.value)}>
+            <option value="">全部步骤</option>
+            {run.nodes.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+          </select>
+        </label>
+        {!events.length && <p className={caption}>此步骤尚无活动记录。</p>}
+        <ol className="space-y-3">
+        {events.map((event,i) => <li key={i} className="border-l-2 pl-3"><p className="text-sm font-medium">
           {event.nodeId && run.nodes.find(n => n.id === event.nodeId)?.name + ' · '}{event.detail}</p>
           <p className="break-words text-xs text-muted-foreground">{displayTime(event.createdAt)} · {event.actorId}</p></li>)}
       </ol></aside>

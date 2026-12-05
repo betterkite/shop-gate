@@ -6,6 +6,11 @@ import { useEffect, useRef, useState, useTransition } from 'react';
 import { Bot, Download, Send } from 'lucide-react';
 import { type ReleaseOption } from '@/lib/workbench/agents/contracts';
 import { openTurn, statusLabels, type ChatPage } from '@/lib/workbench/chat/contracts';
+import { toRef, type ChatAttachment } from '@/lib/workbench/chat/file-contracts';
+import { AttachmentLinks, AttachmentPicker } from './attachments';
+import { TurnEvents } from './events/turn-events';
+import { Dictate, ReadAloud } from './voice';
+import { ChatControls, updateChat } from './controls';
 import { ConvertTurn } from './convert';
 import { apiHref, button, chatHref, field, muted, panel, primary, request } from './view';
 
@@ -26,6 +31,8 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
   const [more, setMore] = useState(moreAgents);
   const [release, setRelease] = useState(agents[0] ? releaseKey(agents[0]) : '');
   const [question, setQuestion] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [filesBusy, setFilesBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [converting, setConverting] = useState('');
@@ -34,15 +41,15 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
   const chat = page?.chat;
   const latest = page?.turns.at(-1);
   const active = latest && openTurn(latest.status);
-  const disabled = busy || pending;
+  const disabled = busy || pending || filesBusy;
   const scope = new URLSearchParams({ workspace_id: ws });
   useEffect(() => {
-    if (!active) return;
+    if (!active && !page?.continuations?.length) return;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') router.refresh();
     }, 2500);
     return () => clearInterval(timer);
-  }, [active, router]);
+  }, [active, page?.continuations?.length, router]);
   async function act(fn: () => Promise<void>) {
     if (sending.current) return;
     sending.current = true;
@@ -57,16 +64,10 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
       setBusy(false);
     }
   }
-  async function ask() {
-    const agent = options.find((a) => releaseKey(a) === release);
-    if (!chat && !agent) return;
-    const data = chat
-      ? { action: 'ask', chat_id: chat.id, after_turn: chat.turnCount, question }
-      : { action: 'start', agent_id: agent!.agentId, version: agent!.version, question };
-    const payload = JSON.stringify(data);
+  async function prepareAttempt(payload: string, kind: 'submit' | 'queue') {
     if (attempt.current.payload !== payload) attempt.current = { payload, id: crypto.randomUUID() };
     // Persist only a fingerprint and request ID across an ambiguous network acknowledgement.
-    const storageKey = 'shopgate:chat-submit:' + ws + '/' + actorId + '/' + (chat?.id ?? 'new');
+    const storageKey = 'shopgate:chat-' + kind + ':' + ws + '/' + actorId + '/' + (chat?.id ?? 'new');
     try {
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
       const signature = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -76,18 +77,41 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
     } catch {
       /* The in-memory request ID also covers retries when storage is unavailable. */
     }
-    const result = await request<{ chatId: string }>(ws, { ...data, request_id: attempt.current.id });
+    return { requestId: attempt.current.id, storageKey };
+  }
+  function finishAttempt(storageKey: string) {
     try {
       sessionStorage.removeItem(storageKey);
     } catch {
       /* Storage is optional. */
     }
-    setQuestion('');
+    setQuestion(''); setAttachments([]);
     attempt.current = { payload: '', id: '' };
+  }
+  async function ask() {
+    const agent = options.find((a) => releaseKey(a) === release);
+    if (!chat && !agent) return;
+    const selection = attachments.length ? { attachments: attachments.map(toRef) } : {};
+    const data = chat
+      ? { action: 'ask', chat_id: chat.id, after_turn: chat.turnCount, question, ...selection }
+      : { action: 'start', agent_id: agent!.agentId, version: agent!.version, question, ...selection };
+    const payload = JSON.stringify(data);
+    const { requestId, storageKey } = await prepareAttempt(payload, 'submit');
+    const result = await request<{ chatId: string }>(ws, { ...data, request_id: requestId });
+    finishAttempt(storageKey);
     navigate(() => {
       if (!chat) router.push(chatHref(ws, { chat_id: result.chatId }));
       router.refresh();
     });
+  }
+  async function queueQuestion() {
+    if (!chat) return;
+    const selection = attachments.length ? { attachments: attachments.map(toRef) } : {};
+    const payload = JSON.stringify(['queue',chat.id,question,selection]);
+    const { requestId, storageKey } = await prepareAttempt(payload, 'queue');
+    await updateChat(ws,chat.id,{action:'queue',requestId,question,...selection});
+    finishAttempt(storageKey);
+    navigate(()=>router.refresh());
   }
   return (
     <div className="min-w-0 space-y-4">
@@ -190,6 +214,7 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
                       </time>
                     </p>
                     <p className="whitespace-pre-wrap break-words text-sm leading-6">{turn.question}</p>
+                    <AttachmentLinks workspaceId={ws} items={turn.attachments} />
                   </div>
                   <div className="rounded-xl bg-muted/60 p-4">
                     <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
@@ -202,8 +227,10 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
                     {turn.answer && (
                       <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{turn.answer}</p>
                     )}
+                    <TurnEvents ws={ws} actorId={actorId} chatId={chat.id} turn={turn} canRun={canRun} />
                     {turn.error && <p className="mt-2 text-sm text-destructive">{turn.error}</p>}
                     <div className="mt-2 flex flex-wrap gap-3 text-xs">
+                      {turn.answer && <ReadAloud text={turn.answer} />}
                       {canRun && openTurn(turn.status) && (
                         <button
                           className="text-destructive"
@@ -236,6 +263,7 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
           </>
         )}
       </section>
+      {page && <ChatControls key={chat?.id} workspaceId={ws} page={page} canRun={canRun} />}
       {error && (
         <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
           {error}
@@ -250,7 +278,7 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
             className={panel}
             onSubmit={(e) => {
               e.preventDefault();
-              if (!disabled && !active && question.trim()) void act(ask);
+              if (!disabled && question.trim()) void act(active || page?.continuations?.length ? queueQuestion : ask);
             }}
           >
             <label className="block text-sm font-semibold">
@@ -265,13 +293,15 @@ export function ChatRoom({ workspaceId: ws, actorId, page, canRun, before, agent
                 onChange={(e) => setQuestion(e.target.value)}
               />
             </label>
+            <AttachmentPicker workspaceId={ws} selected={attachments} onChange={setAttachments} onBusy={setFilesBusy} disabled={busy || pending} />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-muted-foreground">
                 追问使用最近最多 6 轮已完成的问答，上下文限 8,000 字符。
               </p>
-              <button className={primary} disabled={disabled || active || !question.trim()}>
+              <Dictate disabled={disabled} append={text => setQuestion(previous => (previous + text).slice(0, 4000))} />
+              <button className={primary} disabled={disabled || !question.trim()}>
                 <Send size={15} />
-                发送提问
+                {active || page?.continuations?.length ? '加入提问队列' : '发送提问'}
               </button>
             </div>
           </form>

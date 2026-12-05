@@ -122,7 +122,7 @@ export async function searchLibrary(
   return entries.map(({ id, title, text, version }) => ({ id, title, text: boundedSnippet(text), version }));
 }
 
-function parseReference(value: string) {
+export function parseReference(value: string) {
   try {
     const params = new URL(value, 'https://shopgate.invalid').searchParams;
     const workspaceId = params.get('workspace_id'),

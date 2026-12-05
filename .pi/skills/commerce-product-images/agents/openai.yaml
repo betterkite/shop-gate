@@ -1,0 +1,4 @@
+interface:
+  display_name: "商品图生成与修改"
+  short_description: "根据商品参考图准备生成或修改方案，确认用途、报价并核对成品版本"
+  default_prompt: "使用 $commerce-product-images 为商品原图准备待确认方案。"

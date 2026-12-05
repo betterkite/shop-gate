@@ -1,3 +1,6 @@
+import { mcpArguments } from './mcp-arguments';
+import { runTable } from '../environments/run';
+import { searchWeb } from '../research/search';
 import { operationUrl, projectResponse } from './openapi-request';
 import { boundedChunks, limitedBody } from './bounded-text';
 import { ConnectionError, deliveryUnknown, type Target } from './catalog';
@@ -109,11 +112,18 @@ async function mcpRead(target: Target, input: string | undefined, signal: AbortS
     }
     const schema = plain(found?.inputSchema);
     const annotations = plain(found?.annotations);
-    if (annotations.readOnlyHint !== true || annotations.destructiveHint === true || schema.type !== 'object'
-        || plain(plain(schema.properties).query).type !== 'string'
-        || (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.some(key => key !== 'query')))) throw unsupported();
+    if (annotations.readOnlyHint !== true || annotations.destructiveHint === true || schema.type !== 'object') throw unsupported();
+    let args: Record<string,unknown> | undefined;
+    if (target.arguments) {
+      args=mcpArguments(target.arguments,schema,input);
+    } else {
+      if (plain(plain(schema.properties).query).type !== 'string' ||
+          (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.some(key => key !== 'query')))) throw unsupported();
+      args=input===undefined?undefined:{query:input};
+    }
     if (input === undefined) return target.item.method;
-    const result = await rpc('tools/call', { name: target.item.method, arguments: { query: input } });
+    const result = await rpc('tools/call', { name: target.item.method, arguments: args });
+    if (!result.isError && result.structuredContent && target.arguments) return safeResult(JSON.stringify(result.structuredContent),target);
     if (result.isError || !Array.isArray(result.content)) throw readFailure();
     return safeResult(result.content.map(plain).filter(block => block.type === 'text' && typeof block.text === 'string')
       .map(block => block.text).join('\n'), target);
@@ -138,6 +148,13 @@ export async function readRemote(target: Target, input: string | undefined, sign
 
 async function readPrepared(target: Target, input: string | undefined, signal: AbortSignal, transport: typeof fetch, openapiUrl?: URL) {
   try {
+    if (target.item.adapter === 'table-runner' && target.runner) {
+      return input === undefined ? target.item.method : await runTable(target.runner,input,signal);
+    }
+    if (target.item.adapter === 'brave-search') {
+      if (input === undefined) return target.item.method;
+      return safeResult(await searchWeb(target, input, signal, transport), target);
+    }
     if (target.item.adapter === 'mcp') return await mcpRead(target, input, signal, transport);
     const operation = target.operation;
     if (target.item.adapter !== 'data' && !openapiUrl) throw unsupported();

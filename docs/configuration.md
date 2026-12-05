@@ -380,3 +380,7 @@ npm run check:production -- --env-file /secure/path/shopgate.env
 4. 确认 `.env.local` 没有被外部进程环境变量覆盖；容器编排环境优先级最高。
 5. Memory 显示 `disabled` 时先看 `ENABLED`，显示 `unavailable` 才继续查 URL、契约、token 和 production-ready。
 6. 配置变更后重启所属服务，并查看运行治理中心或 [故障排查](troubleshooting.md)。
+
+### GitHub 账号登录
+
+在部署的私有环境中配置 `SHOPGATE_GITHUB_CLIENT_ID` 和 `SHOPGATE_GITHUB_CLIENT_SECRET`，在 GitHub OAuth App 登记公开站点地址加 `/api/auth/callback/github` 作为回调地址。重启网页服务后，已开通账号的成员可以先用原方式登录，再到账号安全页绑定 GitHub，以后可从登录页使用该账号进入。

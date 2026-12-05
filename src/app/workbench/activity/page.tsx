@@ -11,6 +11,7 @@ const states: Record<string, string> = {
   failed: '未完成',
 };
 const lanes: Record<string, string> = {
+  hooks: '工作流触发规则', retention: '历史对话保留', knowledge: '外部知识库', images: '图片费用核对', inbound: '消息通道',
   flows: '协作流程',
   automation: '计划与交付',
   chat: '助手对话',

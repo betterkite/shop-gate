@@ -1,15 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
 import { QuotaError } from '@/lib/quota/service';
 import { recheckWorkbenchActor, WorkbenchProblem } from '@/lib/workbench/access';
 import { AgentStudioError, limits } from '@/lib/workbench/agents/contracts';
 import { executeAgentRelease } from '@/lib/workbench/agents/runtime';
+import { appendEvent, chatDatabaseError, executionRound } from './events/store';
 import type { Scope } from './contracts';
+import { privateTurnContext } from './memory/context';
 
 interface Claim extends Scope {
   id: string;
   token: string;
+  chatId: string;
+  inbound: boolean;
   agentId: string;
   version: number;
   question: string;
@@ -28,8 +32,11 @@ async function claim(): Promise<Claim | undefined> {
       available_at=clock_timestamp()+interval '135 seconds'
     FROM candidate WHERE t.id=candidate.id RETURNING t.*
   )
-  SELECT t.id,t.claim_id AS token,t.workspace_id AS "workspaceId",t.actor_id AS "actorId",
-    c.agent_id AS "agentId",c.version,t.question,t.context,t.attempts
+  SELECT t.id,t.chat_id AS "chatId",t.claim_id AS token,t.workspace_id AS "workspaceId",t.actor_id AS "actorId",
+    c.agent_id AS "agentId",c.version,t.question,t.context,t.attempts,
+    EXISTS (SELECT 1 FROM workbench_inbound_messages m JOIN workbench_inbound_routes r
+      ON (r.channel_id,r.id)=(m.channel_id,m.route_id) WHERE m.id=t.request_id AND r.workspace_id=t.workspace_id
+      AND r.actor_id=t.actor_id) AS inbound
   FROM claimed t JOIN workbench_chats c ON (c.workspace_id,c.actor_id,c.id)=(t.workspace_id,t.actor_id,t.chat_id)`;
   return row;
 }
@@ -46,18 +53,30 @@ type Outcome =
   | { status: 'completed'; answer: string }
   | { status: 'failed'; error: string }
   | { status: 'retry'; delay: number };
-async function record(c: Claim, outcome: Outcome) {
+async function record(c: Claim, outcome: Outcome, round = 0) {
+  if (outcome.status === 'completed') {
+    const paused = await prisma.$executeRaw`UPDATE workbench_chat_turns SET claim_id=NULL,available_at='infinity'::timestamptz
+      WHERE ${fence(c)} AND EXISTS (SELECT FROM workbench_chat_events WHERE turn_id=${c.id} AND round=${round} AND kind='clarification')`;
+    if (paused) return;
+    const payload = JSON.stringify({ type: 'outcome', sha256: createHash('sha256').update(outcome.answer).digest('hex') });
+    await prisma.$executeRaw`WITH finished AS (UPDATE workbench_chat_turns SET claim_id=NULL,status='completed',answer=${outcome.answer},
+      finished_at=clock_timestamp() WHERE ${fence(c)} RETURNING id)
+      INSERT INTO workbench_chat_events(turn_id,round,payload) SELECT id,${round},${payload}::jsonb FROM finished`;
+    return;
+  }
   if (outcome.status === 'retry') {
     await prisma.$executeRaw`UPDATE workbench_chat_turns SET claim_id=NULL,
       available_at=clock_timestamp()+${outcome.delay} * interval '1 second' WHERE ${fence(c)}`;
     return;
   }
   await prisma.$executeRaw`UPDATE workbench_chat_turns SET claim_id=NULL,status=${outcome.status},
-    answer=${outcome.status === 'completed' ? outcome.answer : null},error=${outcome.status === 'failed' ? outcome.error : null},
+    answer=NULL,error=${outcome.error},
     finished_at=clock_timestamp() WHERE ${fence(c)}`;
 }
 
 function onError(error: unknown, attempts: number): Outcome {
+  const databaseError = chatDatabaseError(error);
+  if (databaseError) return { status:'failed', error:databaseError.message };
   if (
     error instanceof WorkbenchProblem ||
     error instanceof QuotaError ||
@@ -95,9 +114,15 @@ async function runOne(execute: typeof executeAgentRelease) {
       checking = false;
     }
   }, 1000);
+  let round = 0;
   const dispatch = async () => {
     await recheckWorkbenchActor(c.workspaceId, c.actorId, 'run');
     if (!(await stillOwned(c))) throw new WorkbenchProblem(409, '执行已中止。');
+    controller.signal.throwIfAborted();
+    // A channel turn can be claimed before its inbound message records the turn id. Its request id is already stable.
+    const snapshot = c.inbound ? undefined : await executionRound(c);
+    round = snapshot?.round ?? 0;
+    const context = await privateTurnContext(c);
     controller.signal.throwIfAborted();
     const { text } = await execute({
       workspaceId: c.workspaceId,
@@ -105,8 +130,10 @@ async function runOne(execute: typeof executeAgentRelease) {
       agentId: c.agentId,
       version: c.version,
       instruction: c.question,
-      context: c.context,
-      operationId: 'chat:' + c.id,
+      context,
+      chatTurnId: c.id,
+      operationId: 'chat:' + c.id + (round ? ':clarify:' + round : ''),
+      ...(snapshot && { chat: { ...snapshot, emit: event => appendEvent(c, round, event) } }),
       signal: controller.signal,
     });
     if (!text?.trim() || !text.isWellFormed() || text.includes('\0') || text.length > limits.output)
@@ -125,7 +152,7 @@ async function runOne(execute: typeof executeAgentRelease) {
     clearInterval(watcher);
     clearTimeout(timeout);
   }
-  await record(c, outcome);
+  await record(c, outcome, round);
   return 1;
 }
 

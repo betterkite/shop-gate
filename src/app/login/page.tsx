@@ -1,3 +1,4 @@
+import { githubLogin } from '@/lib/auth/github-config';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 
@@ -20,6 +21,7 @@ export default async function LoginPage({
   const developmentDefaults = getDevelopmentAdminDefaults(config);
   return (
     <LoginClient
+      githubEnabled={Boolean(githubLogin())}
       nextPath={nextPath}
       rememberMe={config.session.rememberMe}
       developmentAdmin={developmentDefaults ? {

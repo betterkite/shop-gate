@@ -31,6 +31,11 @@ function digestIdentity(value: string): string {
 export async function POST(request: NextRequest) {
   if (!getProjectAuthConfig().enabled) return disabledResponse();
   const pathname = request.nextUrl.pathname;
+  if (pathname.endsWith('/link-social') || pathname.endsWith('/unlink-account')) {
+    const current = await getAuthSession(request.headers);
+    if (!current || current.user.mustChangePassword || current.session.impersonatedBy)
+      return NextResponse.json({error:'LINK_FORBIDDEN',message:'请先使用自己的账号完成登录和密码设置。'},{status:403});
+  }
   const isSignIn = pathname.endsWith('/sign-in/email');
   const isSignOut = pathname.endsWith('/sign-out');
   const currentSession = isSignOut ? await getAuthSession(request.headers) : null;

@@ -1,3 +1,4 @@
+import { githubLogin } from './github-config';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { admin } from 'better-auth/plugins/admin';
@@ -7,6 +8,7 @@ import { hashAuthPassword, verifyAuthPassword } from '@/lib/auth/password';
 import { getProjectAuthConfig, getProjectAuthSecret } from '@/lib/config/auth';
 import { prisma } from '@/lib/db/client';
 
+const github = githubLogin();
 const config = getProjectAuthConfig();
 const baseURL = process.env.BETTER_AUTH_URL?.trim() || process.env.NEXT_PUBLIC_APP_URL?.trim();
 
@@ -18,6 +20,7 @@ export const auth = betterAuth({
   }),
   ...(baseURL ? { baseURL } : {}),
   basePath: config.basePath,
+  ...(github && { socialProviders: { github } }),
   secret: getProjectAuthSecret(config),
   ...(config.trustedOrigins.length > 0 ? { trustedOrigins: config.trustedOrigins } : {}),
   emailAndPassword: {
@@ -62,6 +65,7 @@ export const auth = betterAuth({
   },
   account: {
     modelName: 'authAccount',
+    ...(github && { encryptOAuthTokens: true, accountLinking: { enabled: true, disableImplicitLinking: true, allowDifferentEmails: false } }),
   },
   verification: {
     modelName: 'authVerification',

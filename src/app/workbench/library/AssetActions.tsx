@@ -65,18 +65,20 @@ export function AssetActions({ workspaceId, item }: Props) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          disabled={busy}
-          variant={item ? 'outline' : 'default'}
-          onClick={() => {
-            setForm(!form);
-            setError('');
-          }}
-        >
-          {form ? <X /> : item ? <PencilLine /> : <FilePlus2 />}
-          {form ? '收起编辑' : item ? '修订资料' : '新建笔记'}
-        </Button>
+        {!item?.id.startsWith('shared-skill-') && (
+          <Button
+            size="sm"
+            disabled={busy}
+            variant={item ? 'outline' : 'default'}
+            onClick={() => {
+              setForm(!form);
+              setError('');
+            }}
+          >
+            {form ? <X /> : item ? <PencilLine /> : <FilePlus2 />}
+            {form ? '收起编辑' : item ? '修订资料' : '新建笔记'}
+          </Button>
+        )}
         {!item && (
           <>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>

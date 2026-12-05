@@ -157,7 +157,9 @@ export function ConnectionsPanel({ workspaceId, actorId, initial, cursors, tab }
             }}>
               <label htmlFor="connection-input" className="text-sm font-medium">{binding.openapi ? '操作参数（JSON 对象）' : binding.capability === 'deliver' ? '消息正文' : '查询内容'}</label>
               {binding.openapi && <OperationParameters details={binding.openapi} />}
-              <textarea id="connection-input" required disabled={busy} rows={3} value={input} onChange={e => { setInput(e.target.value); setUncertainDraft(''); }}
+               {binding.arguments && <p className="text-sm text-muted-foreground">以 JSON 对象填写参数。{binding.arguments.map(a=>a.name+'（'+(a.required?'必填':'可选')+'）').join('、') || '此操作使用空对象 {}。'}</p>}
+              {binding.adapter==='table-runner' && <p className="text-sm text-muted-foreground">以 JSON 填写表头和行数据，例如 <code>{'{"columns":["商品","件数"],"rows":[["水杯",3],["纸巾",5]]}'}</code>。运行后可查看各列的空值数和数值范围。</p>}
+              <textarea id="connection-input"  required disabled={busy} rows={3} value={input} onChange={e => { setInput(e.target.value); setUncertainDraft(''); }}
                 className="block w-full rounded-md border bg-background px-3 py-2 text-sm" />
               <Button size="sm" disabled={busy || !input.trim()}>{binding.capability === 'deliver' ? '投递至' + binding.name : '执行读取'}</Button>
               {uncertainDraft && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => {

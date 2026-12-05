@@ -1,5 +1,6 @@
+import type { Argument } from './mcp-arguments';
 import type { Parameter } from './openapi-description';
-export type Adapter = 'inbox' | 'inbox-search' | 'data' | 'openapi' | 'mcp' | 'webhook' | 'feishu' | 'wxwork' | 'dingtalk';
+export type Adapter = 'inbox' | 'inbox-search' | 'brave-search' | 'table-runner' | 'data' | 'openapi' | 'mcp' | 'webhook' | 'feishu' | 'wxwork' | 'dingtalk';
 export type Action = 'read' | 'deliver' | 'discover';
 export type Health = 'unchecked' | 'configured' | 'healthy' | 'failed' | 'unknown';
 
@@ -12,6 +13,7 @@ export interface OpenApiDetails {
 export interface OpenApiService { id: string; label: string; diagnostics: string[] }
 export interface CatalogItem {
   openapi?: OpenApiDetails;
+  arguments?: Argument[];
   id: string;
   label: string;
   adapter: Adapter;
@@ -48,6 +50,7 @@ export interface ConnectionDashboard {
   activity: { id: string; label: string; kind: Action; status: string; createdAt: string }[];
 }
 export const adapterLabels: Record<Adapter, string> = {
-  inbox: '内部收件箱', 'inbox-search': '内部数据', data: '数据接口', openapi: 'OpenAPI 服务', mcp: 'MCP 工具',
+  'table-runner': '表格运行环境',
+  'brave-search': '网页检索', inbox: '内部收件箱', 'inbox-search': '内部数据', data: '数据接口', openapi: 'OpenAPI 服务', mcp: 'MCP 工具',
   webhook: '消息接口', feishu: '飞书', wxwork: '企业微信', dingtalk: '钉钉',
 };

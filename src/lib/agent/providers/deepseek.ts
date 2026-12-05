@@ -561,11 +561,7 @@ export class DeepSeekProvider implements PiAgentModelProvider {
     return Math.round(ceiling * (0.5 + random * 0.5));
   }
 
-  async *complete(request: PiAgentModelRequest): AsyncGenerator<PiAgentModelEvent> {
-    if (request.signal?.aborted) {
-      throw request.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
-    }
-
+  private serializeBody(request: PiAgentModelRequest) {
     const body: Record<string, unknown> = {
       model: request.model,
       messages: request.messages.map((message) =>
@@ -600,7 +596,21 @@ export class DeepSeekProvider implements PiAgentModelProvider {
       }
     }
 
-    const serializedBody = JSON.stringify(body);
+    return JSON.stringify(body);
+  }
+
+  costInputBytes(request: PiAgentModelRequest) {
+    // Each physical attempt needs its own reservation. Only the outer router can retry in capped mode.
+    if (this.maxRetries !== 0) return 0;
+    return utf8Bytes(this.serializeBody(request));
+  }
+
+  async *complete(request: PiAgentModelRequest): AsyncGenerator<PiAgentModelEvent> {
+    if (request.signal?.aborted) {
+      throw request.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    const serializedBody = this.serializeBody(request);
     const requestBytes = utf8Bytes(serializedBody);
     if (requestBytes > this.limits.maxRequestBytes) {
       throw new DeepSeekProviderError(

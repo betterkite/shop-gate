@@ -83,3 +83,35 @@
 每份描述上限为 64 KiB、128 个路径。每个部署最多登记 8 个 OpenAPI 服务，每个服务 24 项操作，每项操作 16 个路径或查询参数。支持字符串、布尔、数值及安全整数，按声明校验枚举、长度及数值范围。路径变量限单个标识。支持文档内的参数、标量模式及响应组件引用。文档中的服务器地址、示例值和扩展代码均不参与请求构造。
 
 读取需要 HTTP 200 与 `application/json`，响应体上限为 64 KiB。支持单条对象或最多 100 条对象的数组，只保留登记的标量字段，最终文本上限为 32 KiB。「检查连接」核对本地声明，实际读取后更新服务健康状态。
+
+### 助手查询公开网页
+
+在连接目录登记 `brave-search`，方法为 `search_web`。用 `workspaceIds` 指定可以使用的空间，`endpointRef` 指向 Brave 官方 Web Search 端点，`credentialRef` 指向该空间的订阅凭据。管理员在该空间启用一个网页检索连接，再在助手版本中勾选「网页检索」。模型调用时只应发送公开检索词。一次查询沿用读取连接的权限和用量记录，最多返回五个带标题、网址和摘录的结果。[Brave Search 文档](https://api-dashboard.search.brave.com/documentation/services/web-search)
+
+### Temu 完整日报
+
+在连接目录为指定工作空间登记只读 `data` 或 `mcp` 连接，方法填写 `temu_daily_report`，再到连接器页面绑定并启用。在「跨境运营看板」选择数据源和业务日期读取日报。接口接收的查询词是一段 JSON 字符串，字段为 `store`、`site`、`day`。数据连接返回 `{"text":"..."}`，MCP 返回同一份日报的文本内容。日期按店铺报表的业务日解释。页面提供 JSON 格式示例，也支持直接导入文件。
+
+每份日报包含店铺、站点、日期、来源及商品明细。商品编号在当日唯一，曝光、点击、订单及售出件数分别汇总。修订日报时须指定现有版本。看板保留缺报日期，展示完整排名并每页列出 20 个商品。
+
+### 表格执行环境
+
+在服务器变量 `SHOPGATE_WORKBENCH_RUNNERS` 配置运行环境数组。每项需填写 `id`、`label`、`workspaceIds` 和 `kind`。空间负责人在「连接器」绑定后，授权成员可在页面或工作流节点提交表格样本，核对各列的空值数及数值范围。每次执行均记录在连接运行历史。
+
+- `local` 使用产品随附的 `scripts/workers/profile-table.mjs` 和当前 Node 进程。示例配置为 `[{"id":"sample","label":"本机表格检查","workspaceIds":["store-demo"],"kind":"local"}]`。
+- `ssh` 还需配置 `host`、`user`、`port`、`identityFile`、`knownHostsFile`。使用该空间专用的低权限账号、密钥与固定主机公钥文件，在远端安装 Node 及上述脚本，将可执行脚本安装为 `/usr/local/bin/shopgate-profile-table`。
+- `k3s` 还需配置 `binary`（kubectl 绝对路径）、`kubeconfig`、`namespace`、`pod` 和 `container`。在指定容器中安装相同的 Node 与助手脚本，给予专用账号访问该 Pod 的权限。
+
+表格样本接受 `{"columns":["销量"],"rows":[[8],[null]]}` 格式，最大 4 KiB。输入通过标准输入传送。远程执行的命令固定为表格检查程序。
+
+### 授权给助手的只读数据工具
+
+在 Agent 工作室选择已启用的经营数据源并发布版本。助手可列出所选工具、提交读取参数，回答附带数据源、方法和读取编号。停用绑定后，已有版本的后续读取也会重新检查权限。
+
+兼容 MCP 的目录和经营指标工具可在已有 MCP 连接项中显式声明 `method` 与 `arguments`。例如某个按站点和周期查询指标的工具可以声明 `[{"name":"site","type":"string","required":true,"choices":["US","UK"]},{"name":"days","type":"integer","required":true}]`。在连接器页面提交 `{"site":"US","days":7}`。参数名、类型和必填项须与已部署服务的 `tools/list` 结果相符。服务端还需声明只读属性。数据目录、Doris 报表和其他经营接口的实际可用方法由配置的服务决定。
+
+#### 浏览运行环境里的业务文件
+
+为一个工作空间独占分配文件目录。在本机环境设置 `readDirectory` 为绝对路径。SSH 或 K3s 环境启用 `projectFiles: true`，在远端助手进程设置 `SHOPGATE_TABLE_FILES` 为已挂载目录。把 `scripts/workers/profile-table.mjs`、`profile-files.mjs` 和 `profile-report.mjs` 安装在同一目录，并把可执行入口 `/usr/local/bin/shopgate-profile-table` 链接至 `profile-table.mjs`。远端账号需要该业务目录的读取权限。
+
+在「连接器」绑定环境，进入「项目运行环境」选择文件。支持 CSV、TSV、JSON、Markdown 和纯文本，单文件最多 2 MiB，表格统计最多 10,000 行。页面按 50 个文件翻页，正文可继续读取。助手获准使用该连接后可通过同一个读取工具核对文件内容及统计。

@@ -65,6 +65,10 @@ export async function submitTurn(s: Scope, data: Ask) {
 async function acceptTurn(tx: Tx, s: Scope, data: Ask, chatId: string, release?: Awaited<ReturnType<typeof resolveAgentRelease>>) {
     const first = data.action === 'start';
     if (release) {
+      // There is no chat row to lock before the first insert. Serialize
+      // starts for this chat before PostgreSQL checks its unique indexes.
+      const key = JSON.stringify(['workbench-chat:start', s.workspaceId, s.actorId, chatId]);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
       const title = [...data.question.trim().replace(/\s+/g, ' ')].slice(0, 64).join('');
       await tx.$executeRaw`INSERT INTO workbench_chats(workspace_id,actor_id,id,agent_id,version,agent_name,title)
         VALUES (${s.workspaceId},${s.actorId},${chatId},${release.agentId},${release.version},${release.definition.name},${title})
